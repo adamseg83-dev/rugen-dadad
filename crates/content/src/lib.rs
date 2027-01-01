@@ -277,6 +277,14 @@ pub struct Library {
     pub keep_originals: bool,
 }
 
+static CACHE_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep every library's cache under `base` instead of `<root>/cache`. Android
+/// uses this so conversions are not written to a slow or unreliable SD card.
+pub fn set_cache_base(base: PathBuf) {
+    let _ = CACHE_BASE.set(base);
+}
+
 impl Library {
     /// Use `root` if it has a `chars/` directory, else the executable's directory, else cwd.
     pub fn discover(explicit: Option<&Path>) -> Self {
@@ -494,7 +502,17 @@ impl Library {
         out
     }
     pub fn cache_dir(&self) -> PathBuf {
-        self.root.join("cache")
+        match CACHE_BASE.get() {
+            // one folder per content root, so two games never share entries
+            Some(base) => {
+                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in self.root.to_string_lossy().bytes() {
+                    hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+                }
+                base.join(format!("{hash:016x}"))
+            }
+            None => self.root.join("cache"),
+        }
     }
 
     /// Entries of `dir`: content files with extension `ext`, archives and

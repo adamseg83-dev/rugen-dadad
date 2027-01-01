@@ -817,6 +817,7 @@ pub struct Ui {
     /// out from under the cursor (a focused item that grows).
     mouse_focus: Option<(String, (f32, f32))>,
     wheel: f32,
+    free_scroll: bool,
     pending: Vec<Event>,
     /// Slanted clip / rotation of the subtree being laid out.
     cur_quad: Option<Quad>,
@@ -1190,6 +1191,7 @@ impl Ui {
             mouse_seen: None,
             mouse_focus: None,
             wheel: 0.0,
+            free_scroll: false,
             pending: Vec::new(),
             cur_quad: None,
             cur_rot: None,
@@ -1261,11 +1263,23 @@ impl Ui {
     }
     pub fn mouse_wheel(&mut self, lines: f32) {
         self.wheel += lines;
+        // a scroll by hand stays put until the focus moves again
+        self.free_scroll = true;
+    }
+
+    /// `(x, y)` (virtual pixels) is on a free-scrolling list or grid, so a
+    /// finger there may be the start of a swipe.
+    pub fn scrollable_at(&self, x: f32, y: f32) -> bool {
+        self.instances.iter().any(|i| {
+            let def = &self.defs[i.def];
+            matches!(def.kind, Kind::List | Kind::Grid) && !def.paged && i.rect.contains(x, y)
+        })
     }
 
     /// Focus the node with this key (ids of instanced children are `<list>[i].<id>`).
     pub fn set_focus(&mut self, key: Option<&str>) {
         self.focus = key.map(str::to_string);
+        self.free_scroll = false;
     }
     pub fn set_focus2(&mut self, key: Option<&str>) {
         self.focus2 = key.map(str::to_string);
@@ -2346,6 +2360,7 @@ impl Ui {
                 if self.focus.as_deref() != Some(&h.key) {
                     self.focus = Some(h.key.clone());
                     self.focus_age = 0.0;
+                    self.free_scroll = false;
                     events.push(Event::Moved);
                 }
                 self.mouse_focus = Some((h.key.clone(), (mx, my)));
@@ -2404,6 +2419,7 @@ impl Ui {
         }
         if self.focus != before {
             self.focus_age = 0.0;
+            self.free_scroll = false;
             self.follow2 = false;
         } else {
             self.focus_age += 1.0;
@@ -2439,7 +2455,8 @@ impl Ui {
         } else {
             self.focus.clone()
         };
-        if let Some(i) = follow.and_then(|f| self.find(&f).cloned())
+        if !self.free_scroll
+            && let Some(i) = follow.and_then(|f| self.find(&f).cloned())
             && let Some(owner) = i.scroll_owner.clone()
             && let Some(o) = self.find(&owner).cloned()
         {
@@ -3763,6 +3780,45 @@ on_press = "pick:{index}"
         let ev = ui.tick(nav_accept(), &mut p);
         assert_eq!(ev, vec![Event::Action("pick:12".into())]);
         assert!(ui.scroll["roster"] > 0.0, "grid scrolled: {:?}", ui.scroll);
+    }
+
+    #[test]
+    fn a_swiped_list_stays_scrolled_until_the_focus_moves() {
+        let def = ScreenDef::parse(
+            r#"
+[[node]]
+kind = "list"
+id = "games"
+x = 0
+y = 0
+w = 200
+h = 100
+items = "games"
+[[node.children]]
+kind = "button"
+w = 200
+h = 50
+on_press = "pick:{index}"
+"#,
+        )
+        .unwrap();
+        let games: Vec<Value> = (0..10).map(|i| serde_json::json!({ "i": i })).collect();
+        let mut ui = Ui::new(def, serde_json::json!({ "games": games }));
+        let mut p = TestPainter::new();
+        ui.tick(Nav::default(), &mut p);
+        assert!(ui.scrollable_at(100.0, 50.0));
+        assert!(!ui.scrollable_at(500.0, 50.0));
+        ui.mouse_move(Some((100.0, 25.0)));
+        ui.tick(Nav::default(), &mut p);
+        ui.mouse_wheel(-4.0);
+        for _ in 0..3 {
+            ui.tick(Nav::default(), &mut p);
+        }
+        assert_eq!(ui.scroll["games"], 192.0);
+        // a key takes over again and brings its item into view
+        ui.mouse_move(None);
+        ui.tick(nav_down(), &mut p);
+        assert!(ui.scroll["games"] < 192.0, "{:?}", ui.scroll);
     }
 
     #[test]

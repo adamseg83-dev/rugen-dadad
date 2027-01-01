@@ -475,6 +475,12 @@ pub struct Shell {
     warm_fight: Option<(String, Config, Box<Match>)>,
     /// Android first launch: ask internal storage or SD card.
     storage_ask: bool,
+    /// Android: the app is behind another one and has no window surface.
+    background: bool,
+    /// Android: a finger on a scrolling list that may be a swipe or a tap.
+    swipe: Option<Swipe>,
+    /// Android: release the tap's button after the next tick has seen it.
+    tap_release: bool,
     /// Startup failure shown on screen instead of closing the activity.
     fatal: Option<String>,
 }
@@ -506,6 +512,14 @@ fn harness_shots() -> &'static [u32] {
             .filter_map(|t| t.trim().parse().ok())
             .collect()
     })
+}
+
+/// One finger on a scrolling list (window pixels).
+struct Swipe {
+    id: u64,
+    at: (f32, f32),
+    last_y: f32,
+    dragging: bool,
 }
 
 impl Shell {
@@ -650,6 +664,9 @@ impl Shell {
             touch_at: (0.0, 0.0),
             warm_fight: None,
             storage_ask: crate::android::needs_choice(),
+            background: false,
+            swipe: None,
+            tap_release: false,
             fatal: None,
         }
     }
@@ -1089,6 +1106,39 @@ impl Shell {
                 crate::prepare::reload(&self.lib);
             }
             self.open_launcher();
+        }
+    }
+
+    /// Android: back from the background, possibly from the settings screen.
+    fn return_to_front(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(g) = self.gpu.as_mut() {
+            let s = g.window.inner_size();
+            let window = g.window.clone();
+            if let Err(e) = g.renderer.resume_surface(window, s.width, s.height) {
+                crate::android::note(&format!("no surface after resume: {e}"));
+                self.quit = true;
+                event_loop.exit();
+                return;
+            }
+            g.window.request_redraw();
+        }
+        if let Some(a) = self.audio.as_mut() {
+            a.set_master_volume(self.config.audio.master);
+            a.set_music_volume(self.config.audio.music);
+        }
+        self.recheck_storage();
+        self.dirty = true;
+        self.last = Instant::now();
+    }
+
+    /// Use a folder whose access has just been granted.
+    fn recheck_storage(&mut self) {
+        if !self.storage_ask {
+            return;
+        }
+        if crate::android::retry_pending().is_some() {
+            self.adopt_android_root();
+            self.storage_ask = crate::android::needs_choice();
         }
     }
 
@@ -2486,6 +2536,9 @@ impl Shell {
             }
         }
         self.tick_inner();
+        if std::mem::take(&mut self.tap_release) {
+            self.mouse_button(false);
+        }
         if crate::framestats::enabled() {
             crate::framestats::add(crate::framestats::Phase::Update, start.elapsed());
         }
@@ -2495,7 +2548,33 @@ impl Shell {
     }
 
     /// Run the ticks that are due by the wall clock.
+    /// Android allows one event loop per process, so a panic inside it
+    /// cannot open a new error screen: catch it and show it in this one.
+    fn guarded(&mut self, f: impl FnOnce(&mut Self)) {
+        if !cfg!(target_os = "android") {
+            return f(self);
+        }
+        let run = std::panic::AssertUnwindSafe(|| f(self));
+        if let Err(payload) = std::panic::catch_unwind(run) {
+            let text = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("the game stopped");
+            crate::android::note(&format!("crash: {text}"));
+            self.fatal = Some(text.to_string());
+            self.screen = Screen::Blank;
+            self.pause = None;
+            self.parked = None;
+            self.waiting_fight = None;
+            self.storage_ask = false;
+        }
+    }
+
     fn run_ticks(&mut self) {
+        if self.fatal.is_some() {
+            return;
+        }
         let now = Instant::now();
         let gap = now - self.last;
         self.last = now;
@@ -3255,6 +3334,13 @@ impl Shell {
     }
 
     fn key(&mut self, key: &Key, pressed: bool) {
+        // winit names Android's Back BrowserBack, and marks it handled
+        if *key == Key::Named(NamedKey::BrowserBack) {
+            if !pressed {
+                self.back();
+            }
+            return;
+        }
         // a key press takes the focus back from the mouse (modifiers alone do not)
         if pressed
             && !matches!(
@@ -3413,6 +3499,35 @@ impl Shell {
         }
     }
 
+    /// Android Back: one step back, and to the home screen from the top.
+    fn back(&mut self) {
+        let at_top = if self.fatal.is_some() {
+            true
+        } else if self.storage_ask {
+            let stepped = crate::android::back_ask();
+            self.storage_ask = crate::android::needs_choice();
+            if stepped {
+                return;
+            }
+            true
+        } else {
+            match &self.screen {
+                Screen::Launcher(_) => true,
+                Screen::Ui(u) => u.kind == UiKind::Launcher,
+                Screen::Title(_) | Screen::Blank => self.launched.is_none(),
+                _ => false,
+            }
+        };
+        if at_top {
+            #[cfg(target_os = "android")]
+            crate::android::move_to_back();
+        } else {
+            let esc = Key::Named(NamedKey::Escape);
+            self.key(&esc, true);
+            self.key(&esc, false);
+        }
+    }
+
     /// Esc: back / cancel on every screen, the pause menu in a fight.
     fn escape(&mut self) {
         match self.screen {
@@ -3505,6 +3620,63 @@ impl Shell {
         self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none()
     }
 
+    /// A finger on a scrolling list: drag to scroll, lift without dragging
+    /// to press. True when the event is used up here.
+    fn list_touch(&mut self, id: u64, phase: winit::event::TouchPhase, x: f32, y: f32) -> bool {
+        use winit::event::TouchPhase;
+        if phase == TouchPhase::Started {
+            if self.swipe.is_some() {
+                return true;
+            }
+            if !matches!(&self.screen, Screen::Ui(u) if u.scrollable_at(x, y)) {
+                return false;
+            }
+            self.mouse_moved(x, y);
+            self.mouse_wake();
+            self.swipe = Some(Swipe {
+                id,
+                at: (x, y),
+                last_y: y,
+                dragging: false,
+            });
+            return true;
+        }
+        let Some(s) = self.swipe.as_mut() else {
+            return false;
+        };
+        if s.id != id {
+            return true;
+        }
+        match phase {
+            TouchPhase::Moved => {
+                let height = self.gpu.as_ref().map_or(720, |g| g.renderer.size().1);
+                if (y - s.at.1).abs() > height as f32 * 0.02 {
+                    s.dragging = true;
+                }
+                if s.dragging {
+                    let (at, from) = (s.at, s.last_y);
+                    s.last_y = y;
+                    if let Screen::Ui(u) = &self.screen {
+                        // one wheel line is 48 virtual pixels
+                        let lines = (u.virtual_y(y) - u.virtual_y(from)) / 48.0;
+                        self.mouse_to_screen(MouseEvent::Move(at.0, at.1));
+                        self.mouse_to_screen(MouseEvent::Wheel(lines));
+                    }
+                }
+            }
+            TouchPhase::Ended => {
+                let tap = !s.dragging;
+                self.swipe = None;
+                if tap {
+                    self.mouse_button(true);
+                    self.tap_release = true;
+                }
+            }
+            _ => self.swipe = None,
+        }
+        true
+    }
+
     /// Finger down / move / up: menus act like a mouse, fights use the overlay.
     fn touch_event(&mut self, t: winit::event::Touch) {
         use winit::event::TouchPhase;
@@ -3534,6 +3706,9 @@ impl Shell {
         }
         if self.touch_overlay() {
             self.touch.set(t.id, x, y, down);
+            return;
+        }
+        if cfg!(target_os = "android") && self.list_touch(t.id, t.phase, x, y) {
             return;
         }
         if matches!(t.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
@@ -3567,15 +3742,32 @@ impl Drop for Shell {
 
 impl ApplicationHandler for Shell {
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        // Android destroys the native window; drop the surface with it.
-        self.gpu = None;
+        // Android destroys the native window. Drop the surface only: fonts,
+        // sprites and screens hold texture ids of this device.
         self.touch.clear();
+        self.swipe = None;
+        if cfg!(target_os = "android") {
+            self.background = true;
+            if let Some(g) = self.gpu.as_mut() {
+                g.renderer.suspend_surface();
+            }
+            if let Some(a) = self.audio.as_mut() {
+                a.set_master_volume(0.0);
+                a.set_music_volume(0.0);
+            }
+        } else {
+            self.gpu = None;
+        }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() {
+            if std::mem::take(&mut self.background) {
+                self.return_to_front(event_loop);
+            }
             return;
         }
+        self.background = false;
         let size = (
             self.config.video.width.max(320),
             self.config.video.height.max(240),
@@ -3639,10 +3831,7 @@ impl ApplicationHandler for Shell {
         {
             self.fatal = None;
         }
-        if crate::android::retry_pending().is_some() {
-            self.adopt_android_root();
-            self.storage_ask = crate::android::needs_choice();
-        }
+        self.recheck_storage();
         if let Some(t) = self.start.take() {
             self.transition(t);
         }
@@ -3676,7 +3865,7 @@ impl ApplicationHandler for Shell {
                     crate::machine::set_display(w, h);
                 }
             }
-            WindowEvent::RedrawRequested => {
+            WindowEvent::RedrawRequested if !self.background => {
                 if self.vsync_paced {
                     // wait for the vblank first, then simulate: the frame
                     // drawn next carries the newest input to the screen
@@ -3685,11 +3874,11 @@ impl ApplicationHandler for Shell {
                         .as_mut()
                         .is_some_and(|g| g.renderer.acquire().is_ok());
                     if ok {
-                        self.run_ticks();
+                        self.guarded(Self::run_ticks);
                     }
                     self.last_redraw = Instant::now();
                 }
-                self.render();
+                self.guarded(Self::render);
                 if self.quit {
                     event_loop.exit();
                 }
@@ -3698,6 +3887,10 @@ impl ApplicationHandler for Shell {
             // release here: forget them all instead of leaving them held
             WindowEvent::ModifiersChanged(m) => {
                 self.ctrl = m.state().control_key() || m.state().super_key();
+            }
+            // the permission dialog of Android 10 and older only moves the focus
+            WindowEvent::Focused(true) if cfg!(target_os = "android") => {
+                self.recheck_storage();
             }
             WindowEvent::Focused(false) => {
                 self.ctrl = false;
@@ -3771,13 +3964,17 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.background {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         let now = Instant::now();
         if self.vsync_paced && self.gpu.is_some() {
             // ticks run in the redraw; keep them going when the compositor
             // stops sending frames (minimised window: an online match must
             // not stall)
             if now.duration_since(self.last_redraw) > Duration::from_millis(50) {
-                self.run_ticks();
+                self.guarded(Self::run_ticks);
             }
             if self.quit && self.harness.shot.is_none() {
                 event_loop.exit();
@@ -3789,7 +3986,7 @@ impl ApplicationHandler for Shell {
             event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(20)));
             return;
         }
-        self.run_ticks();
+        self.guarded(Self::run_ticks);
         let len = self.tick_len();
         if self.quit && self.harness.shot.is_none() {
             event_loop.exit();

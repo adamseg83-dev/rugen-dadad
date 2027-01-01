@@ -41,6 +41,8 @@ jobs:
           packages: platform-tools
       - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
       - run: cargo install cargo-ndk --locked
+      - name: MUGEN base data (a fight needs common1.cns)
+        run: reference/fetch.sh mugen
       - run: scripts/android-apk.sh
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264

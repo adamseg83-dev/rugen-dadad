@@ -1,15 +1,15 @@
 //! Android paths, asset extract, and the activity entry.
 //!
-//! First launch uses the app's private folder and asks for no storage
-//! permission. The all-files settings screen is never opened.
+//! Every launch asks where the games are: internal storage or SD card.
+//! Both need storage access. The system settings screen is opened only by a
+//! tap on ALLOW ACCESS, never from start-up, resume or the event loop.
 //!
 //! ```text
-//! <private>/rugen/   games/   chars/   stages/   themes/
+//! <volume>/rugen/   games/   chars/   stages/   themes/
 //! ```
 //!
 //! Bundled `motif/` and `data/` are copied from the APK assets into
-//! private storage. GAME FOLDER can still offer a shared path. A failed
-//! write stays on the ask screen and does not start a settings activity.
+//! private storage, where the conversion cache also lives.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -119,9 +119,16 @@ fn set_ask(ask: Option<Ask>) {
 /// Open the storage screen again. `can_cancel` is set when a folder is
 /// already in use.
 pub fn reopen_choice() {
+    refresh_volumes();
     set_ask(Some(Ask::Pick {
-        can_cancel: content_root().is_some_and(|p| p.join("games").is_dir()),
+        can_cancel: has_folder(),
     }));
+}
+
+/// A picked folder is in use (not the private one behind the first ask).
+fn has_folder() -> bool {
+    let private = private_dir().map(|p| p.join("rugen"));
+    content_root().is_some_and(|root| Some(root) != private)
 }
 
 /// Internal storage path, always offered.
@@ -149,23 +156,172 @@ fn sd_root(id: &str) -> PathBuf {
     PathBuf::from(format!("/storage/{id}/rugen"))
 }
 
-/// SD card `rugen` folder, from `/storage` and from app external dirs.
+static SD: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+/// SD card `rugen` folder. The lookup reads the disk and calls into Java, so
+/// it is cached; [`refresh_volumes`] looks again.
 pub fn sd_root_now() -> Option<PathBuf> {
+    let mut sd = SD.lock().unwrap_or_else(|e| e.into_inner());
+    sd.get_or_insert_with(find_sd_root).clone()
+}
+
+/// Forget the cached SD card and access state (start-up, resume, new tap).
+pub fn refresh_volumes() {
+    *SD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *ACCESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn find_sd_root() -> Option<PathBuf> {
+    // Android's own volume list first: apps usually cannot list /storage.
+    #[cfg(target_os = "android")]
+    if let Some(root) = sd_root_from_app_dirs() {
+        return Some(root);
+    }
     let mut names = Vec::new();
     if let Ok(rd) = std::fs::read_dir("/storage") {
         for e in rd.flatten() {
             names.push(e.file_name().to_string_lossy().into_owned());
         }
     }
-    if let Some(root) = sd_root_from_names(&names) {
-        return Some(root);
+    sd_root_from_names(&names)
+}
+
+static ACCESS: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The player has granted storage access (always true off Android).
+pub fn has_storage_access() -> bool {
+    let mut access = ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+    *access.get_or_insert_with(|| {
+        #[cfg(target_os = "android")]
+        {
+            query_storage_access()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            true
+        }
+    })
+}
+
+#[cfg(target_os = "android")]
+fn sdk_version(env: &mut jni::JNIEnv) -> jni::errors::Result<i32> {
+    env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+        .i()
+}
+
+#[cfg(target_os = "android")]
+fn query_storage_access() -> bool {
+    with_jni(|env, activity| {
+        if sdk_version(env)? >= 30 {
+            return env
+                .call_static_method(
+                    "android/os/Environment",
+                    "isExternalStorageManager",
+                    "()Z",
+                    &[],
+                )?
+                .z();
+        }
+        let name = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE")?;
+        let granted = env
+            .call_method(
+                &activity,
+                "checkSelfPermission",
+                "(Ljava/lang/String;)I",
+                &[jni::objects::JValue::Object(&name)],
+            )?
+            .i()?;
+        Ok(granted == 0)
+    })
+    .unwrap_or(false)
+}
+
+/// Show the system screen or dialog that grants storage access. Call this
+/// from a tap only.
+#[cfg(target_os = "android")]
+fn open_access_settings() {
+    let opened = with_jni(|env, activity| {
+        use jni::objects::{JObject, JValue};
+        if sdk_version(env)? < 30 {
+            let name = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE")?;
+            let class = env.find_class("java/lang/String")?;
+            let list = env.new_object_array(1, class, &name)?;
+            env.call_method(
+                &activity,
+                "requestPermissions",
+                "([Ljava/lang/String;I)V",
+                &[JValue::Object(&list), JValue::Int(1)],
+            )?;
+            return Ok(());
+        }
+        let action = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let package = env.new_string("package:dev.rugen.app")?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&package)],
+            )?
+            .l()?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        let start = |env: &mut jni::JNIEnv, intent: &JObject| {
+            env.call_method(
+                &activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(intent)],
+            )
+            .map(|_| ())
+        };
+        if start(env, &intent).is_ok() {
+            return Ok(());
+        }
+        // some phones only have the list of all apps
+        env.exception_clear()?;
+        let action = env.new_string("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )?;
+        start(env, &intent)
+    });
+    if let Err(e) = opened {
+        note(&format!("could not open the access screen: {e}"));
     }
-    #[cfg(target_os = "android")]
-    {
-        sd_root_from_app_dirs()
+}
+
+/// Send the app to the background, as Back does on an Android home screen.
+#[cfg(target_os = "android")]
+pub fn move_to_back() {
+    let moved = with_jni(|env, activity| {
+        env.call_method(
+            &activity,
+            "moveTaskToBack",
+            "(Z)Z",
+            &[jni::objects::JValue::Bool(1)],
+        )?;
+        Ok(())
+    });
+    if let Err(e) = moved {
+        note(&format!("back: {e}"));
     }
-    #[cfg(not(target_os = "android"))]
-    None
+}
+
+/// Close the activity and the process. winit allows one event loop per
+/// process, so a process that stays alive cannot open the game again.
+#[cfg(target_os = "android")]
+fn close_app() -> ! {
+    let _ = with_jni(|env, activity| {
+        env.call_method(&activity, "finishAndRemoveTask", "()V", &[])?;
+        Ok(())
+    });
+    std::process::exit(0)
 }
 
 /// `/storage/<id>/Android/data/<pkg>/files` → `/storage/<id>/rugen`.
@@ -230,63 +386,68 @@ fn choice_path() -> Option<PathBuf> {
 }
 
 pub fn load_choice() -> Option<Volume> {
+    if let Some(v) = *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(v);
+    }
     let path = choice_path()?;
     let text = std::fs::read_to_string(path).ok()?;
     Volume::parse(&text)
 }
 
+static CHOICE: Mutex<Option<Volume>> = Mutex::new(None);
+
 fn save_choice(volume: Volume) {
+    *CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(volume);
     if let Some(path) = choice_path() {
         let _ = std::fs::write(path, volume.as_str());
     }
 }
 
-/// Apply a volume the player picked. On success the content root moves
-/// and the ask screen closes.
-pub fn choose(volume: Volume) -> Result<PathBuf, Ask> {
+/// Move the content root to `volume` when its folder can be written.
+fn use_volume(volume: Volume) -> Result<PathBuf, Ask> {
     let Some(root) = root_for(volume) else {
-        let ask = Ask::NoSd;
-        set_ask(Some(ask.clone()));
-        return Err(ask);
+        return Err(Ask::NoSd);
     };
-    match prepare_root(&root) {
-        Ok(()) => {
-            save_choice(volume);
-            set_root(root.clone());
+    if !has_storage_access() {
+        return Err(Ask::NeedAccess { volume });
+    }
+    if let Err(e) = prepare_root(&root) {
+        log::warn!("android content {}: {e}", root.display());
+        return Err(Ask::NeedAccess { volume });
+    }
+    set_root(root.clone());
+    Ok(root)
+}
+
+/// Apply a volume the player picked. The pick is saved even when access is
+/// still missing, so it survives a restart from the settings screen.
+pub fn choose(volume: Volume) -> Result<PathBuf, Ask> {
+    refresh_volumes();
+    save_choice(volume);
+    match use_volume(volume) {
+        Ok(root) => {
             set_ask(None);
             log::info!("android content {}", root.display());
             Ok(root)
         }
-        Err(e) => {
-            log::warn!("android content {}: {e}", root.display());
-            // Do not open the all-files settings screen. That activity was
-            // relaunched from the event loop and froze the phone.
-            let ask = Ask::NeedAccess { volume };
+        Err(ask) => {
             set_ask(Some(ask.clone()));
             Err(ask)
         }
     }
 }
 
-/// Retry a folder that was not writable. This never opens a permission
-/// screen, so resume and the event loop can call it safely.
+/// After the settings screen: use the waiting folder if it works now. Never
+/// opens a screen, so resume and focus may call it.
 pub fn retry_pending() -> Option<PathBuf> {
+    refresh_volumes();
     let volume = match ask() {
         Some(Ask::NeedAccess { volume }) => volume,
         _ => return None,
     };
-    let root = root_for(volume)?;
-    prepare_root(&root).ok()?;
-    save_choice(volume);
-    set_root(root.clone());
+    let root = use_volume(volume).ok()?;
     set_ask(None);
     Some(root)
-}
-
-/// Shared-storage permission is never requested. Returns false every time.
-#[cfg(test)]
-pub fn request_shared_access() -> bool {
-    false
 }
 
 pub fn cancel_choice() {
@@ -294,8 +455,19 @@ pub fn cancel_choice() {
         set_ask(None);
     } else if matches!(ask(), Some(Ask::NoSd | Ask::NeedAccess { .. })) {
         set_ask(Some(Ask::Pick {
-            can_cancel: load_choice().is_some(),
+            can_cancel: has_folder(),
         }));
+    }
+}
+
+/// Android Back on the ask screen. False: nothing left to go back to.
+pub fn back_ask() -> bool {
+    match ask() {
+        Some(Ask::Pick { can_cancel: false }) | None => false,
+        Some(_) => {
+            cancel_choice();
+            true
+        }
     }
 }
 
@@ -400,18 +572,21 @@ pub fn private_content_root(private: &Path) -> PathBuf {
     private.join("rugen")
 }
 
-/// Start-up uses the app's private folder. Shared storage is not opened
-/// here, and no permission screen is shown.
+/// Start-up: open the folder used last time when it still works, then ask.
+/// The private folder only backs the ask screen until a volume is chosen.
 #[cfg(target_os = "android")]
 pub fn boot_storage(private: PathBuf, assets: PathBuf) {
     *PRIVATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(private.clone());
-    *ASSETS.lock().unwrap_or_else(|e| e.into_inner()) = Some(assets.clone());
+    rugen_content::set_cache_base(private.join("cache"));
     let root = private_content_root(&private);
     if let Err(e) = prepare_root(&root) {
         note(&format!("private content {}: {e}", root.display()));
     }
     set_paths(root, assets);
-    set_ask(None);
+    let last_works = load_choice().is_some_and(|v| use_volume(v).is_ok());
+    set_ask(Some(Ask::Pick {
+        can_cancel: last_works,
+    }));
 }
 
 #[cfg(target_os = "android")]
@@ -546,6 +721,7 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
     );
     match ask {
         Ask::Pick { can_cancel } => {
+            let last = load_choice();
             paint(
                 r,
                 cam,
@@ -558,12 +734,16 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
                     h: 0.14,
                 },
                 [0.18, 0.42, 0.28, 1.0],
-                "INTERNAL STORAGE",
+                if last == Some(Volume::Internal) {
+                    "INTERNAL STORAGE  LAST USED"
+                } else {
+                    "INTERNAL STORAGE"
+                },
             );
-            let sd = if sd_root_now().is_some() {
-                "SD CARD"
-            } else {
-                "SD CARD  NONE"
+            let sd = match (sd_root_now().is_some(), last == Some(Volume::Sd)) {
+                (false, _) => "SD CARD  NOT FOUND",
+                (true, true) => "SD CARD  LAST USED",
+                (true, false) => "SD CARD",
             };
             paint(
                 r,
@@ -592,11 +772,12 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
                         h: 0.10,
                     },
                     [0.28, 0.16, 0.16, 1.0],
-                    "BACK",
+                    "CONTINUE",
                 );
             }
         }
         Ask::NeedAccess { .. } => {
+            let granted = has_storage_access();
             paint(
                 r,
                 cam,
@@ -609,7 +790,11 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
                     h: 0.16,
                 },
                 [0.42, 0.28, 0.12, 1.0],
-                "SHARED FOLDER NOT WRITABLE",
+                if granted {
+                    "FOLDER IS READ ONLY OR DAMAGED"
+                } else {
+                    "STORAGE ACCESS IS NEEDED"
+                },
             );
             paint(
                 r,
@@ -623,7 +808,7 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
                     h: 0.12,
                 },
                 [0.18, 0.42, 0.28, 1.0],
-                "TRY AGAIN",
+                if granted { "TRY AGAIN" } else { "ALLOW ACCESS" },
             );
             paint(
                 r,
@@ -694,7 +879,12 @@ pub fn tap_ask(x: f32, y: f32, ww: f32, wh: f32) -> Option<PathBuf> {
         }
         Ask::NeedAccess { volume } => {
             if hit(0.10, 0.66, 0.80, 0.12) {
-                return choose(volume).ok();
+                let root = choose(volume).ok();
+                #[cfg(target_os = "android")]
+                if root.is_none() && !has_storage_access() {
+                    open_access_settings();
+                }
+                return root;
             }
             if hit(0.35, 0.82, 0.30, 0.10) {
                 cancel_choice();
@@ -1325,7 +1515,7 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
     let app_for_error = app.clone();
     let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_activity(app)));
     let message = match started {
-        Ok(Ok(())) => return,
+        Ok(Ok(())) => close_app(),
         Ok(Err(e)) => format!("{e:#}"),
         Err(payload) => panic_message(payload),
     };
@@ -1642,29 +1832,21 @@ mod tests {
     }
 
     #[test]
-    fn shared_folder_failure_never_requests_access() {
+    fn back_leaves_the_access_screen() {
+        assert!(!back_ask() || ask().is_some());
         set_ask(Some(Ask::NeedAccess {
             volume: Volume::Internal,
         }));
-        for _ in 0..30 {
-            assert!(!request_shared_access());
-            let _ = retry_pending();
-        }
-        assert!(matches!(ask(), Some(Ask::NeedAccess { .. }) | None));
+        assert!(back_ask());
+        assert!(matches!(ask(), Some(Ask::Pick { .. })));
         set_ask(None);
     }
 
     #[test]
-    fn settings_activity_is_not_started_from_storage_code() {
-        let android = include_str!("android.rs");
+    fn settings_screen_is_never_opened_from_the_loop() {
         let game = include_str!("game.rs");
-        let settings = ["MANAGE_APP_ALL_FILES", "_ACCESS_PERMISSION"].concat();
-        let launch = ["start", "Activity"].concat();
-        assert!(!android.contains(&settings));
-        assert!(!android.contains(&launch));
-        let wait = game.split("fn about_to_wait").nth(1).unwrap_or("");
-        let retry = ["retry", "_pending"].concat();
-        assert!(!wait.contains(&retry));
+        let open = ["open_access", "_settings"].concat();
+        assert!(!game.contains(&open));
     }
 
     #[test]

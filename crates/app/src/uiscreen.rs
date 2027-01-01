@@ -699,6 +699,17 @@ impl UiScreen {
         }
     }
 
+    /// Window pixel `(px, py)` is on a list that a finger can swipe.
+    pub fn scrollable_at(&self, px: f32, py: f32) -> bool {
+        let (x, y) = rugen_ui::window_to_virtual(self.window, px, py);
+        self.ui.scrollable_at(x, y)
+    }
+
+    /// Virtual-pixel height of window pixel row `py`.
+    pub fn virtual_y(&self, py: f32) -> f32 {
+        rugen_ui::window_to_virtual(self.window, 0.0, py).1
+    }
+
     /// Start the leave animation; the shell waits for [`left`](Self::left).
     pub fn leave(&mut self) {
         self.ui.leave();

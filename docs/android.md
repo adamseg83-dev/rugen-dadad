@@ -35,21 +35,13 @@ and sparks). A fight needs those files.
 The bundled screenpack and fight data load from the app's private files.
 They do not need an SD card, and they do not wait for the games folder.
 
-First launch uses the app's private folder and asks for no storage
-permission:
+Every launch asks for INTERNAL STORAGE or SD CARD. The one used last is
+marked, and CONTINUE (or Back) keeps it. The first time, tap ALLOW ACCESS
+and turn on all files access for rugen, then go back to the game.
 
 ```text
-/data/user/0/dev.rugen.app/files/rugen/
-```
-
-The app does not open the all-files access screen. That screen was being
-relaunched until the phone stopped responding. A file manager on Android
-13 usually cannot browse this private folder.
-
-The chosen folder looks like this:
-
-```text
-rugen/
+/storage/emulated/0/rugen/     internal storage
+/storage/XXXX-XXXX/rugen/      SD card
   games/     one folder per full MUGEN game
   chars/     single fighters
   stages/    single stages
@@ -58,10 +50,12 @@ rugen/
   README.txt
 ```
 
+The conversion cache stays in the app's private storage.
+
 Put each game in `games/`:
 
 ```text
-/data/user/0/dev.rugen.app/files/rugen/games/kof/
+/storage/emulated/0/rugen/games/kof/
   chars/
   stages/
   data/system.def
@@ -72,8 +66,6 @@ There is no limit on how many games you add. The launcher lists every
 valid folder under `games/`.
 
 A game folder is the same layout as on desktop. See [games.md](games.md).
-
-The private folder is not visible in a normal file manager on Android 13.
 
 ## Characters and stages
 
@@ -99,7 +91,8 @@ EDIT opens the in-fight editor:
 - ADD makes a new combo button. DEL removes the selected button.
 - SAVE writes `touch.json`. DONE saves and leaves the editor.
 
-Menus are used by tapping, the same way a mouse click works. A Bluetooth
+Menus are used by tapping, and long lists scroll with a swipe. Back steps out
+one screen; from the top screen it goes to the home screen. A Bluetooth
 or USB gamepad is read when Android reports it.
 
 On desktop, `RUGEN_TOUCH=1` shows the same overlay so the layout can be
