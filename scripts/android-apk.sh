@@ -84,6 +84,10 @@ if [ -f reference/mugen-1.1b1/data/common1.cns ]; then
 else
   echo "warning: reference/mugen-1.1b1 missing; APK has no data/ (run reference/fetch.sh mugen)" >&2
 fi
+# AAssetDir lists files only, never subfolders. The index names every file
+# so the app can open each asset without walking directories.
+( cd "$ASSETS" && find . -type f ! -name 'rugen-assets.txt' -printf '%P\n' | sort > rugen-assets.txt )
+echo "asset index $(wc -l < "$ASSETS/rugen-assets.txt") files"
 
 cd android
 if [ "$KIND" = release ]; then

@@ -14,6 +14,8 @@
 //! in the app's private files. Bundled `motif/` and `data/` are copied
 //! from the APK assets into that private storage. Newer Android does not
 //! let a file manager open `Android/data`, so games are not stored there.
+//! `Download/rugen` and `Documents/rugen` are also scanned when those
+//! folders exist and the app can read them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -101,7 +103,9 @@ fn private_dir() -> Option<PathBuf> {
 #[cfg(target_os = "android")]
 pub fn library() -> Library {
     let root = content_root().unwrap_or_else(|| PathBuf::from("."));
-    let assets = assets_root().unwrap_or_else(|| root.clone());
+    // Never fall back to the content root: before a storage choice that root
+    // is `files/pending`, which does not contain the bundled screenpack.
+    let assets = assets_root().unwrap_or_default();
     for d in ["chars", "stages", "themes", "games"] {
         let _ = std::fs::create_dir_all(root.join(d));
     }
@@ -293,7 +297,105 @@ pub fn cancel_choice() {
     }
 }
 
-/// Start-up: private dir, saved choice, or ask.
+/// Shared folders a file manager can open, besides the chosen `rugen` root.
+/// Android 13 hides `Android/data`, so these are the drop folders that stay
+/// visible. Reading them needs the same all-files access as `/rugen`.
+pub fn extra_library_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in [
+        "/storage/emulated/0/Download/rugen",
+        "/storage/emulated/0/Documents/rugen",
+    ] {
+        let path = PathBuf::from(path);
+        if path.is_dir() {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Extracted assets: `<private>/assets`, beside the content root.
+#[cfg(any(test, target_os = "android"))]
+pub fn assets_dir(private: &Path) -> PathBuf {
+    private.join("assets")
+}
+
+/// Content root used until a shared games folder is writable.
+#[cfg(any(test, target_os = "android"))]
+pub fn pending_content_root(private: &Path) -> PathBuf {
+    private.join("pending")
+}
+
+/// True when the extracted tree has a bundled theme the launcher can load.
+#[cfg(any(test, target_os = "android"))]
+pub fn screenpack_extracted(dest: &Path) -> bool {
+    dest.join("motif/themes/ink/system.def").is_file()
+        || dest.join("motif/themes/dojo/system.def").is_file()
+}
+
+/// Copy every indexed asset from `src` into `dest`, keeping the relative path.
+/// The Android extractor uses the same index and the same destination layout.
+#[cfg(test)]
+pub fn install_indexed_assets(src: &Path, index: &str, dest: &Path) -> std::io::Result<usize> {
+    let mut wrote = 0usize;
+    for rel in parse_asset_index(index) {
+        let from = src.join(&rel);
+        let to = dest.join(&rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&from, &to)?;
+        wrote += 1;
+    }
+    Ok(wrote)
+}
+
+/// Stable stamp of the asset index. A changed index extracts again.
+#[cfg(any(test, target_os = "android"))]
+pub fn index_stamp(index: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in index.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:x}")
+}
+
+/// Asset paths from `rugen-assets.txt`. Rejects absolute paths and `..`.
+#[cfg(any(test, target_os = "android"))]
+pub fn parse_asset_index(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rel) = safe_asset_rel(line) {
+            out.push(rel);
+        }
+    }
+    out
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn safe_asset_rel(path: &str) -> Option<String> {
+    let path = path.trim().trim_start_matches("./");
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+        return None;
+    }
+    if path
+        .split('/')
+        .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return None;
+    }
+    Some(path.to_string())
+}
+
+/// Start-up: private dir, saved choice, internal storage, or ask.
+/// The screenpack lives in the extracted assets, so a missing SD card
+/// does not block launch. Internal storage is the default when that
+/// folder is writable. SD stays optional.
 #[cfg(target_os = "android")]
 pub fn boot_storage(private: PathBuf, assets: PathBuf) {
     *PRIVATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(private.clone());
@@ -306,9 +408,15 @@ pub fn boot_storage(private: PathBuf, assets: PathBuf) {
         set_ask(None);
         return;
     }
+    if prepare_root(&internal_root()).is_ok() {
+        save_choice(Volume::Internal);
+        set_paths(internal_root(), assets);
+        set_ask(None);
+        return;
+    }
     // Temporary private folder so the engine can start. Games are not
     // stored here; the ask screen runs before the launcher.
-    let pending = private.join("pending");
+    let pending = pending_content_root(&private);
     let _ = std::fs::create_dir_all(pending.join("games"));
     set_paths(pending, assets);
     set_ask(Some(Ask::Pick { can_cancel: false }));
@@ -481,7 +589,7 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
         w: 1.0,
         h: 1.0,
     };
-    paint(r, cam, ww, wh, full, [0.06, 0.05, 0.05, 0.96], "");
+    paint(r, cam, ww, wh, full, [0.06, 0.05, 0.05, 1.0], "");
     paint(
         r,
         cam,
@@ -727,55 +835,152 @@ fn paint(
 
 #[cfg(target_os = "android")]
 pub fn extract_assets(app: &winit::platform::android::activity::AndroidApp, dest: &Path) {
-    use std::io::Read;
     let manager = app.asset_manager();
+    let index = read_asset(&manager, "rugen-assets.txt").unwrap_or_default();
+    let stamp = index_stamp(&index);
     let marker = dest.join(".extracted");
-    if marker.exists() {
+    let marked = std::fs::read_to_string(&marker).unwrap_or_default();
+    if screenpack_extracted(dest) && (index.is_empty() || marked.trim() == stamp) {
+        note(&format!(
+            "assets already extracted, screenpack {}",
+            dest.join("motif/themes/ink/system.def").display()
+        ));
         return;
     }
     let _ = std::fs::create_dir_all(dest);
-    if let Err(e) = extract_dir(&manager, "", dest) {
-        log::warn!("android assets: {e}");
-        return;
-    }
-    let _ = std::fs::write(marker, b"ok");
-
-    fn asset_name(path: &str) -> std::ffi::CString {
-        std::ffi::CString::new(path).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
-    }
-
-    fn extract_dir(
-        manager: &ndk::asset::AssetManager,
-        prefix: &str,
-        dest: &Path,
-    ) -> std::io::Result<()> {
-        let Some(dir) = manager.open_dir(&asset_name(prefix)) else {
-            return Ok(());
-        };
-        for name in dir {
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let rel = if prefix.is_empty() {
-                name.to_string()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if manager.open_dir(&asset_name(&rel)).is_some() {
-                std::fs::create_dir_all(dest.join(&rel))?;
-                extract_dir(manager, &rel, dest)?;
-            } else if let Some(mut asset) = manager.open(&asset_name(&rel)) {
-                let mut buf = Vec::new();
-                asset.read_to_end(&mut buf)?;
-                if let Some(parent) = dest.join(&rel).parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(dest.join(&rel), buf)?;
+    let mut wrote = 0usize;
+    if !index.is_empty() {
+        for rel in parse_asset_index(&index) {
+            match write_asset(&manager, &rel, dest) {
+                Ok(()) => wrote += 1,
+                Err(e) => note(&format!("asset {rel}: {e}")),
             }
         }
-        Ok(())
+        note(&format!("asset index wrote {wrote} files"));
     }
+    if !screenpack_extracted(dest) {
+        match extract_listed(&manager, "", dest) {
+            Ok(n) => note(&format!("asset list wrote {n} files")),
+            Err(e) => note(&format!("asset list failed: {e}")),
+        }
+    }
+    let ink = dest.join("motif/themes/ink/system.def");
+    let data = dest.join("data/common1.cns");
+    note(&format!(
+        "screenpack {} data {}",
+        if ink.is_file() { "ready" } else { "missing" },
+        if data.is_file() { "ready" } else { "missing" }
+    ));
+    if screenpack_extracted(dest) {
+        let _ = std::fs::write(&marker, stamp);
+    } else {
+        let _ = std::fs::remove_file(&marker);
+        note("bundled screenpack was not extracted");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn asset_name(path: &str) -> std::ffi::CString {
+    std::ffi::CString::new(path).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
+}
+
+#[cfg(target_os = "android")]
+fn read_asset(manager: &ndk::asset::AssetManager, rel: &str) -> Option<String> {
+    use std::io::Read;
+    let mut asset = manager.open(&asset_name(rel))?;
+    let mut text = String::new();
+    asset.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+#[cfg(target_os = "android")]
+fn write_asset(manager: &ndk::asset::AssetManager, rel: &str, dest: &Path) -> std::io::Result<()> {
+    use std::io::Read;
+    let Some(mut asset) = manager.open(&asset_name(rel)) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "asset missing",
+        ));
+    };
+    let mut buf = Vec::new();
+    asset.read_to_end(&mut buf)?;
+    let path = dest.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, buf)
+}
+
+/// Walk assets with the Java AssetManager, which lists subfolders.
+/// The NDK directory iterator returns files only, so a walk that starts
+/// at the assets root never sees `motif/` or `data/`.
+#[cfg(target_os = "android")]
+fn extract_listed(
+    manager: &ndk::asset::AssetManager,
+    prefix: &str,
+    dest: &Path,
+) -> Result<usize, String> {
+    let mut wrote = 0usize;
+    let names = list_assets(prefix)?;
+    for name in names {
+        if name.starts_with('.') || name == "rugen-assets.txt" {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let Some(rel) = safe_asset_rel(&rel) else {
+            continue;
+        };
+        let children = list_assets(&rel).unwrap_or_default();
+        if !children.is_empty() {
+            wrote += extract_listed(manager, &rel, dest)?;
+        } else if manager.open(&asset_name(&rel)).is_some() {
+            write_asset(manager, &rel, dest).map_err(|e| e.to_string())?;
+            wrote += 1;
+        }
+    }
+    Ok(wrote)
+}
+
+#[cfg(target_os = "android")]
+fn list_assets(path: &str) -> Result<Vec<String>, String> {
+    with_jni(|env, activity| {
+        let assets = env
+            .call_method(
+                &activity,
+                "getAssets",
+                "()Landroid/content/res/AssetManager;",
+                &[],
+            )?
+            .l()?;
+        let jpath = env.new_string(path)?;
+        let array = env
+            .call_method(
+                &assets,
+                "list",
+                "(Ljava/lang/String;)[Ljava/lang/String;",
+                &[jni::objects::JValue::Object(&jpath)],
+            )?
+            .l()?;
+        if array.is_null() {
+            return Ok(Vec::new());
+        }
+        let array = jni::objects::JObjectArray::from(array);
+        let n = env.get_array_length(&array)?;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let item = env.get_object_array_element(&array, i)?;
+            if item.is_null() {
+                continue;
+            }
+            let text: String = env.get_string((&item).into())?.into();
+            out.push(text);
+        }
+        Ok(out)
+    })
 }
 
 /// Paths used before `AndroidApp` can name the real directories.
@@ -839,7 +1044,11 @@ pub fn note(line: &str) {
     }
 }
 
+static FATAL_STATUS: Mutex<String> = Mutex::new(String::new());
+
 /// Full-screen startup error. The activity stays open so the text can be read.
+/// The last startup-log lines are drawn here: Android 13 hides `Android/data`
+/// from the stock file manager.
 pub fn draw_fatal(
     r: &mut rugen_render::Renderer,
     cam: &rugen_render::Camera,
@@ -853,42 +1062,59 @@ pub fn draw_fatal(
         w: 1.0,
         h: 1.0,
     };
-    paint(r, cam, ww, wh, full, [0.08, 0.04, 0.04, 0.96], "");
-    let mut y = 0.18;
+    paint(r, cam, ww, wh, full, [0.08, 0.04, 0.04, 1.0], "");
+    let mut y = 0.04;
     paint(
         r,
         cam,
         ww,
         wh,
         AskRect {
-            x: 0.08,
+            x: 0.06,
             y,
-            w: 0.84,
+            w: 0.88,
             h: 0.08,
         },
-        [0.45, 0.12, 0.10, 0.95],
+        [0.45, 0.12, 0.10, 1.0],
         "RUGEN COULD NOT START",
     );
-    y += 0.12;
-    for line in wrap_fatal(msg) {
+    y += 0.10;
+    for line in wrap_fatal(msg).into_iter().take(3) {
         paint(
             r,
             cam,
             ww,
             wh,
             AskRect {
-                x: 0.08,
+                x: 0.06,
                 y,
-                w: 0.84,
-                h: 0.07,
+                w: 0.88,
+                h: 0.055,
             },
-            [0.16, 0.10, 0.10, 0.92],
+            [0.16, 0.10, 0.10, 1.0],
             &line,
         );
-        y += 0.08;
-        if y > 0.78 {
+        y += 0.058;
+    }
+    for line in log_tail(5) {
+        if y > 0.70 {
             break;
         }
+        paint(
+            r,
+            cam,
+            ww,
+            wh,
+            AskRect {
+                x: 0.06,
+                y,
+                w: 0.88,
+                h: 0.048,
+            },
+            [0.10, 0.10, 0.12, 1.0],
+            &line,
+        );
+        y += 0.05;
     }
     paint(
         r,
@@ -896,14 +1122,199 @@ pub fn draw_fatal(
         ww,
         wh,
         AskRect {
-            x: 0.08,
-            y: 0.84,
-            w: 0.84,
-            h: 0.08,
+            x: 0.18,
+            y: 0.78,
+            w: 0.64,
+            h: 0.09,
         },
-        [0.12, 0.12, 0.14, 0.92],
-        "SEE STARTUP.LOG IN APP FILES",
+        [0.18, 0.42, 0.28, 1.0],
+        "COPY LOG TO DOWNLOAD",
     );
+    let status = FATAL_STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let status = if status.is_empty() {
+        "LOG ALSO IN APP FILES".to_string()
+    } else {
+        status
+    };
+    paint(
+        r,
+        cam,
+        ww,
+        wh,
+        AskRect {
+            x: 0.06,
+            y: 0.89,
+            w: 0.88,
+            h: 0.07,
+        },
+        [0.12, 0.12, 0.14, 1.0],
+        &status,
+    );
+}
+
+/// Tap on the error screen. COPY LOG writes `Download/rugen-startup.log`.
+pub fn tap_fatal(x: f32, y: f32, ww: f32, wh: f32) -> bool {
+    let nx = x / ww.max(1.0);
+    let ny = y / wh.max(1.0);
+    if (0.18..=0.82).contains(&nx) && (0.78..=0.87).contains(&ny) {
+        let status = copy_log_to_download();
+        *FATAL_STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        return true;
+    }
+    false
+}
+
+fn log_tail(n: usize) -> Vec<String> {
+    let Some(text) = read_startup_log() else {
+        return Vec::new();
+    };
+    tail_lines(&text, n)
+}
+
+/// Last `n` startup-log lines, shortened for the error screen.
+pub fn tail_lines(text: &str, n: usize) -> Vec<String> {
+    let mut lines: Vec<String> = text
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(n)
+        .map(|line| {
+            let line = line.trim();
+            if line.chars().count() > 42 {
+                line.chars().take(42).collect()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    lines.reverse();
+    lines
+}
+
+fn read_startup_log() -> Option<String> {
+    for path in log_candidates() {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && !text.is_empty()
+        {
+            return Some(text);
+        }
+    }
+    None
+}
+
+fn log_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        paths.extend(LOG_PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    }
+    if let Some(private) = private_dir() {
+        paths.push(private.join("rugen").join("startup.log"));
+    }
+    paths.push(PathBuf::from(
+        "/data/user/0/dev.rugen.app/files/rugen/startup.log",
+    ));
+    paths
+}
+
+fn copy_log_to_download() -> String {
+    let Some(text) = read_startup_log() else {
+        return "NO STARTUP LOG YET".into();
+    };
+    let download = PathBuf::from("/storage/emulated/0/Download/rugen-startup.log");
+    if let Some(parent) = download.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(&download, &text).is_ok() {
+        note("startup log copied to Download/rugen-startup.log");
+        return "COPIED DOWNLOAD/RUGEN-STARTUP.LOG".into();
+    }
+    #[cfg(target_os = "android")]
+    {
+        match media_store_download("rugen-startup.log", text.as_bytes()) {
+            Ok(()) => {
+                note("startup log copied through MediaStore to Download");
+                return "COPIED DOWNLOAD/RUGEN-STARTUP.LOG".into();
+            }
+            Err(e) => note(&format!("could not copy startup log: {e}")),
+        }
+    }
+    "COPY FAILED  SEE LOGCAT".into()
+}
+
+#[cfg(target_os = "android")]
+fn media_store_download(name: &str, bytes: &[u8]) -> Result<(), String> {
+    with_jni(|env, activity| {
+        let resolver = env
+            .call_method(
+                &activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+        let values = env.new_object("android/content/ContentValues", "()V", &[])?;
+        let put = |env: &mut jni::JNIEnv, key: &str, value: &str| -> jni::errors::Result<()> {
+            let key = env.new_string(key)?;
+            let value = env.new_string(value)?;
+            env.call_method(
+                &values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[
+                    jni::objects::JValue::Object(&key),
+                    jni::objects::JValue::Object(&value),
+                ],
+            )?;
+            Ok(())
+        };
+        put(env, "_display_name", name)?;
+        put(env, "mime_type", "text/plain")?;
+        put(env, "relative_path", "Download/")?;
+        let uri_text = env.new_string("content://media/external/downloads")?;
+        let collection = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[jni::objects::JValue::Object(&uri_text)],
+            )?
+            .l()?;
+        let item = env
+            .call_method(
+                &resolver,
+                "insert",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+                &[
+                    jni::objects::JValue::Object(&collection),
+                    jni::objects::JValue::Object(&values),
+                ],
+            )?
+            .l()?;
+        if item.is_null() {
+            return Err(jni::errors::Error::JavaException);
+        }
+        let stream = env
+            .call_method(
+                &resolver,
+                "openOutputStream",
+                "(Landroid/net/Uri;)Ljava/io/OutputStream;",
+                &[jni::objects::JValue::Object(&item)],
+            )?
+            .l()?;
+        let array = env.byte_array_from_slice(bytes)?;
+        env.call_method(
+            &stream,
+            "write",
+            "([B)V",
+            &[jni::objects::JValue::Object(&array)],
+        )?;
+        env.call_method(&stream, "close", "()V", &[])?;
+        Ok(())
+    })
 }
 
 fn wrap_fatal(msg: &str) -> Vec<String> {
@@ -1033,9 +1444,8 @@ fn run_activity(app: winit::platform::android::activity::AndroidApp) -> anyhow::
         .internal_data_path()
         .unwrap_or_else(|| PathBuf::from("/data/data/dev.rugen.app/files"));
     note(&format!("private {}", private.display()));
-    let assets = private.join("assets");
+    let assets = assets_dir(&private);
     extract_assets(&app, &assets);
-    note("assets extracted");
     boot_storage(private, assets.clone());
     note(&format!(
         "content {} assets {}",
@@ -1044,6 +1454,13 @@ fn run_activity(app: winit::platform::android::activity::AndroidApp) -> anyhow::
     ));
 
     let lib = library();
+    let motif = lib.motif_dir_for("ink");
+    note(&format!(
+        "motif {} exists {} data {}",
+        motif.display(),
+        motif.join("system.def").is_file(),
+        lib.data_dir().display()
+    ));
     let config = crate::config::Config::load(&lib.root);
     crate::update::launch(&lib, &config, &[]);
     note("opening the shell");
@@ -1175,6 +1592,21 @@ mod tests {
     }
 
     #[test]
+    fn asset_index_keeps_nested_files_and_rejects_escape() {
+        let files = parse_asset_index(
+            "motif/themes/ink/system.def\n../secret\n/etc/passwd\ndata/common1.cns\n",
+        );
+        assert_eq!(files, ["motif/themes/ink/system.def", "data/common1.cns"]);
+        let dir = std::env::temp_dir().join(format!("rugen-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("motif/themes/ink")).unwrap();
+        assert!(!screenpack_extracted(&dir));
+        std::fs::write(dir.join("motif/themes/ink/system.def"), "[Files]\n").unwrap();
+        assert!(screenpack_extracted(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn fatal_text_wraps_for_the_error_screen() {
         let lines = wrap_fatal("rugen could not start the graphics device on this phone");
         assert!(lines.len() >= 2);
@@ -1192,5 +1624,173 @@ mod tests {
         assert!(readme.contains("games/"));
         assert!(readme.contains("does not include characters"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The phone's first launch: private files, extracted assets, content
+    /// root `files/pending`, no SD card and no storage choice yet.
+    #[test]
+    fn pending_root_still_loads_the_bundled_screenpack() {
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let data = repo.join("reference/mugen-1.1b1/data/common1.cns");
+        if !data.is_file() {
+            return;
+        }
+        let private = std::env::temp_dir().join(format!("rugen-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&private);
+        let src = private.join("apk-assets");
+        copy_tree(&repo.join("motif"), &src.join("motif"));
+        std::fs::create_dir_all(src.join("data")).unwrap();
+        for name in [
+            "common1.cns",
+            "common.snd",
+            "fightfx.air",
+            "fightfx.sff",
+            "fight.snd",
+        ] {
+            std::fs::copy(
+                repo.join("reference/mugen-1.1b1/data").join(name),
+                src.join("data").join(name),
+            )
+            .unwrap();
+        }
+        let mut index = String::new();
+        walk_files(&src, &src, &mut index);
+        assert!(index.contains("motif/themes/ink/system.def"));
+        assert!(index.contains("motif/themes/ink/fight.def"));
+        assert!(index.contains("motif/themes/ink/ui/launcher.toml"));
+        assert!(index.contains("motif/themes/ink/font/rugen-menu.def"));
+        assert!(index.contains("motif/lang/en.toml"));
+        assert!(index.contains("data/common1.cns"));
+        assert_eq!(index_stamp(&index), index_stamp(&index));
+        assert_ne!(index_stamp(&index), index_stamp(""));
+        // The NDK listing never sees these: they live under folders, not at
+        // the assets root. An empty root listing copies nothing.
+        assert!(index.lines().all(|l| l.contains('/')));
+
+        let assets = assets_dir(&private);
+        let wrote = install_indexed_assets(&src, &index, &assets).unwrap();
+        assert!(wrote > 20);
+        assert!(screenpack_extracted(&assets));
+        let pending = pending_content_root(&private);
+        std::fs::create_dir_all(pending.join("games")).unwrap();
+        assert_ne!(pending, assets);
+        assert!(pending.ends_with("pending"));
+        assert!(assets.ends_with("assets"));
+
+        let lib = rugen_content::Library::open_at(pending.clone(), assets.clone());
+        let motif = lib.motif_dir_for("ink");
+        let data_dir = lib.data_dir();
+        assert!(
+            motif.starts_with(&assets),
+            "motif resolved under content root: {}",
+            motif.display()
+        );
+        assert!(data_dir.starts_with(&assets), "data {}", data_dir.display());
+        assert!(motif.join("system.def").is_file());
+        assert!(motif.join("fight.def").is_file());
+        assert!(data_dir.join("common1.cns").is_file());
+        assert!(lib.assets.join("motif/lang/en.toml").is_file());
+        assert!(
+            lib.stages()
+                .iter()
+                .any(|s| s.id.eq_ignore_ascii_case("training")),
+            "built-in stages come from the extracted motif"
+        );
+        let sys = crate::system::SystemData::load(&motif, &data_dir).unwrap_or_else(|e| {
+            panic!(
+                "screenpack: {e:#}\nmotif {}\ndata {}",
+                motif.display(),
+                data_dir.display()
+            )
+        });
+        assert!(sys.fonts.contains_key(&2), "menu font");
+        assert!(sys.fonts.contains_key(&1), "small font");
+        assert!(
+            crate::uiscreen::UiScreen::available(&motif, crate::uiscreen::UiKind::Launcher),
+            "launcher screen"
+        );
+        let config = crate::config::Config::default();
+        crate::uiscreen::UiScreen::load(
+            crate::uiscreen::UiKind::Launcher,
+            &motif,
+            &pending,
+            &sys,
+            &config,
+            &lib,
+        )
+        .unwrap_or_else(|e| panic!("launcher: {e:#}"));
+
+        // Same class of bug: assets missing, lookup falls back to pending.
+        let empty = private.join("empty-assets");
+        std::fs::create_dir_all(&empty).unwrap();
+        let bare = rugen_content::Library::open_at(pending.clone(), empty.clone());
+        let missing = bare.motif_dir_for("ink");
+        assert!(
+            !missing.join("system.def").is_file(),
+            "empty assets must not pretend the screenpack is in pending"
+        );
+        let _ = std::fs::remove_dir_all(&private);
+    }
+
+    #[test]
+    fn first_launch_without_sd_asks_and_keeps_pending() {
+        let private = std::env::temp_dir().join(format!("rugen-ask-{}", std::process::id()));
+        let pending = pending_content_root(&private);
+        assert!(pending.ends_with("files/pending") || pending.ends_with("pending"));
+        assert_ne!(pending, assets_dir(&private));
+        assert!(sd_root_from_names(&["emulated".into(), "self".into()]).is_none());
+        set_ask(Some(Ask::NoSd));
+        assert!(tap_ask(500.0, 385.0, 1000.0, 500.0).is_none());
+        assert!(
+            matches!(ask(), Some(Ask::Pick { can_cancel: false })),
+            "ask after back: {:?}",
+            ask()
+        );
+        set_ask(None);
+    }
+
+    #[test]
+    fn error_screen_shows_the_log_tail() {
+        let text = "\
+1798804184 librugen.so loaded\n\
+1798804184 assets extracted\n\
+1798804184 content /data/user/0/dev.rugen.app/files/pending\n\
+1798804184 system.def not loaded from motif /data/user/0/dev.rugen.app/files/pending/data\n";
+        let tail = tail_lines(text, 3);
+        assert_eq!(tail.len(), 3);
+        assert!(tail.iter().any(|l| l.contains("content /data/user/0")));
+        assert!(tail.last().unwrap().contains("system.def not loaded"));
+        assert!(tail.iter().all(|l| l.chars().count() <= 42));
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let dest = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_tree(&entry.path(), &dest);
+            } else {
+                std::fs::copy(entry.path(), dest).unwrap();
+            }
+        }
+    }
+
+    fn walk_files(root: &Path, dir: &Path, out: &mut String) {
+        let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+        names.sort_by_key(|e| e.file_name());
+        for entry in names {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_files(root, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push_str(&rel);
+                out.push('\n');
+            }
+        }
     }
 }

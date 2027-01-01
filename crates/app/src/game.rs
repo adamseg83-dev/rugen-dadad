@@ -551,6 +551,11 @@ impl Shell {
             Ok(s) => Some(s),
             Err(e) => {
                 log::warn!("system.def not loaded: {e:#}");
+                crate::android::note(&format!(
+                    "system.def not loaded from motif {} data {}: {e:#}",
+                    motif_dir.display(),
+                    data_dir.display()
+                ));
                 None
             }
         };
@@ -1050,7 +1055,14 @@ impl Shell {
         };
         match SystemData::load(&self.motif_dir, &self.data_dir) {
             Ok(s) => self.system = Some(s),
-            Err(e) => log::warn!("system.def not loaded: {e:#}"),
+            Err(e) => {
+                log::warn!("system.def not loaded: {e:#}");
+                crate::android::note(&format!(
+                    "system.def not loaded from motif {} data {}: {e:#}",
+                    self.motif_dir.display(),
+                    self.data_dir.display()
+                ));
+            }
         }
         self.theme_watch = crate::themes::is_user(&self.motif_dir)
             .then(|| crate::themes::Watch::new(&self.motif_dir));
@@ -1084,7 +1096,7 @@ impl Shell {
     fn open_launcher(&mut self) {
         self.booted = true;
         self.play_system_music("title");
-        let games = crate::games::discover(&self.home_lib.root);
+        let games = crate::games::discover_listed(&self.home_lib.root);
         self.screen = match self.system.as_ref() {
             Some(sys) if UiScreen::available(&self.motif_dir, UiKind::Launcher) => {
                 match UiScreen::load(
@@ -1105,7 +1117,11 @@ impl Shell {
             Some(_) => Screen::Launcher(Box::new(LauncherScreen::new(games))),
             None => {
                 log::error!("no system.def: cannot show the launcher");
-                let msg = "rugen could not load its screenpack. See the startup log.".to_string();
+                let msg = format!(
+                    "screenpack missing. motif {} data {}",
+                    self.motif_dir.display(),
+                    self.data_dir.display()
+                );
                 crate::android::note(&msg);
                 if cfg!(target_os = "android") {
                     self.fatal = Some(msg);
@@ -3155,7 +3171,7 @@ impl Shell {
             self.touch.resize(ww, wh);
             self.touch.draw(r, &cam, ww as f32, wh as f32);
         }
-        if self.storage_ask {
+        if self.fatal.is_none() && self.storage_ask {
             let (ww, wh) = r.size();
             crate::android::draw_ask(r, &cam, ww as f32, wh as f32);
         }
@@ -3495,6 +3511,15 @@ impl Shell {
         let x = t.location.x as f32;
         let y = t.location.y as f32;
         let down = matches!(t.phase, TouchPhase::Started | TouchPhase::Moved);
+        if self.fatal.is_some() {
+            if t.phase == TouchPhase::Started
+                && let Some(g) = self.gpu.as_ref()
+            {
+                let (w, h) = g.renderer.size();
+                crate::android::tap_fatal(x, y, w as f32, h as f32);
+            }
+            return;
+        }
         if self.storage_ask {
             if t.phase == TouchPhase::Started
                 && let Some(g) = self.gpu.as_ref()
@@ -3711,7 +3736,15 @@ impl ApplicationHandler for Shell {
                 button: winit::event::MouseButton::Left,
                 ..
             } => {
-                if self.storage_ask {
+                if self.fatal.is_some() {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        crate::android::tap_fatal(x, y, w as f32, h as f32);
+                    }
+                } else if self.storage_ask {
                     if state == ElementState::Pressed
                         && let Some(g) = self.gpu.as_ref()
                     {

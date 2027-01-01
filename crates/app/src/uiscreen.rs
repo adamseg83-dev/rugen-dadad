@@ -1627,7 +1627,7 @@ impl UiScreen {
                 "version": env!("CARGO_PKG_VERSION"),
             }),
             UiKind::Launcher => {
-                let games = crate::games::discover(
+                let games = crate::games::discover_listed(
                     &self
                         .lib
                         .as_ref()

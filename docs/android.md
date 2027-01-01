@@ -32,14 +32,28 @@ and sparks). A fight needs those files.
 
 ## Where games go
 
-On first launch the app asks where to keep game files:
+The bundled screenpack and fight data load from the app's private files.
+They do not need an SD card, and they do not wait for the games folder.
+
+Internal storage is the default games folder when the app can write it:
 
 - **Internal storage**: `/storage/emulated/0/rugen`
-- **SD card**: `/storage/<card-id>/rugen`
+- **SD card**: `/storage/<card-id>/rugen` (optional)
 
-Allow all-files access when Android asks. A file manager can then open
-that folder. Newer Android does not let a file manager open
-`Android/data`, so games are not stored there.
+If internal storage is not writable yet, the app asks. Allow all-files
+access when Android asks. A file manager can then open that folder.
+Newer Android does not let a file manager open `Android/data`, so games
+are not stored there.
+
+You can also put a `rugen` folder in Download or Documents:
+
+```text
+/storage/emulated/0/Download/rugen/games/kof/
+/storage/emulated/0/Documents/rugen/games/kof/
+```
+
+The launcher lists games from those folders when the app can read them.
+Single fighters still go in the chosen folder's `chars/`.
 
 The chosen folder looks like this:
 
@@ -104,15 +118,17 @@ edited with the mouse.
 ## If the app closes on launch
 
 The first line is written when the native library loads, before the rest of
-startup. The log is here, where a file manager can open it without a PC:
+startup. Android 13 usually hides this folder from the stock file manager:
 
 ```text
 Android/data/dev.rugen.app/files/rugen/startup.log
 ```
 
-The same lines go to logcat under the tag `rugen`. A startup failure stays
-on screen instead of closing, and names that log. The phone tries OpenGL ES
-first, then Vulkan, because some Mali drivers fail on Vulkan.
+A startup failure stays on screen, shows the last log lines, and has
+**COPY LOG TO DOWNLOAD**. That writes `Download/rugen-startup.log`, which
+a file manager can open. The same lines go to logcat under the tag `rugen`.
+The phone tries OpenGL ES first, then Vulkan, because some Mali drivers
+fail on Vulkan.
 
 ## Limits
 
