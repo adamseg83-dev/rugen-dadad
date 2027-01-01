@@ -1,0 +1,161 @@
+//! Full MUGEN games under `games/`: each folder is a self-contained
+//! install (`chars/`, `stages/`, `data/` with `system.def` / `select.def`
+//! / `fight.def`). Paths stay `PathBuf` so the same layout works on
+//! Windows, Linux, macOS and a later Android port.
+
+use std::path::{Path, PathBuf};
+
+use rugen_formats::def::Def;
+
+/// One discovered game folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    /// Folder name (`kof-mugen`).
+    pub id: String,
+    /// `[Info] name` of the screenpack, else the folder name.
+    pub name: String,
+    pub path: PathBuf,
+    pub chars: usize,
+    pub stages: usize,
+}
+
+/// `games/` next to `chars/` and `stages/`.
+pub fn dir(root: &Path) -> PathBuf {
+    root.join("games")
+}
+
+/// Game folders under `games/`, sorted by display name. Hidden folders
+/// and folders that are not a MUGEN game are skipped. A missing `games/`
+/// is an empty list (the launcher stays off).
+pub fn discover(root: &Path) -> Vec<Game> {
+    let dir = dir(root);
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let path = e.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = e.file_name().to_string_lossy().to_string();
+        if id.starts_with('.') {
+            continue;
+        }
+        if let Some(g) = open(&path, &id) {
+            out.push(g);
+        }
+    }
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+    });
+    out
+}
+
+/// Find a game by folder name (case-insensitive).
+pub fn find(root: &Path, id: &str) -> Option<Game> {
+    discover(root)
+        .into_iter()
+        .find(|g| g.id.eq_ignore_ascii_case(id))
+}
+
+/// The screenpack folder of a game: `data/` when it holds `system.def`,
+/// else the game root.
+pub fn screenpack_dir(game: &Path) -> PathBuf {
+    let data = game.join("data");
+    if data.join("system.def").is_file() {
+        data
+    } else if game.join("system.def").is_file() {
+        game.to_path_buf()
+    } else {
+        data
+    }
+}
+
+fn open(path: &Path, id: &str) -> Option<Game> {
+    if !path.join("chars").is_dir() {
+        return None;
+    }
+    let motif = screenpack_dir(path);
+    if !motif.join("system.def").is_file() {
+        return None;
+    }
+    let name = Def::open(motif.join("system.def"))
+        .ok()
+        .and_then(|d| {
+            d.section("info")
+                .and_then(|s| s.str("name").map(|n| n.trim().to_string()))
+                .filter(|n| !n.is_empty())
+        })
+        .unwrap_or_else(|| id.to_string());
+    Some(Game {
+        id: id.to_string(),
+        name,
+        path: path.to_path_buf(),
+        chars: count_entries(&path.join("chars")),
+        stages: count_entries(&path.join("stages")),
+    })
+}
+
+fn count_entries(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            !n.starts_with('.') && n != "originals"
+        })
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_game(root: &Path, id: &str, name: &str) {
+        let g = root.join("games").join(id);
+        std::fs::create_dir_all(g.join("chars")).unwrap();
+        std::fs::create_dir_all(g.join("stages")).unwrap();
+        std::fs::create_dir_all(g.join("data")).unwrap();
+        std::fs::write(
+            g.join("data").join("system.def"),
+            format!("[Info]\nname = \"{name}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(g.join("chars").join("kfm"), b"").unwrap();
+    }
+
+    #[test]
+    fn discovers_games_and_skips_incomplete_folders() {
+        let root = std::env::temp_dir().join(format!("rugen-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write_game(&root, "kof", "KOF Mugen");
+        write_game(&root, "sf", "Street Fighter Mugen");
+        // no chars/: not a game
+        std::fs::create_dir_all(root.join("games").join("notes")).unwrap();
+        // hidden
+        write_game(&root, ".hidden", "Hidden");
+        let found = discover(&root);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].id, "kof");
+        assert_eq!(found[0].name, "KOF Mugen");
+        assert_eq!(found[1].name, "Street Fighter Mugen");
+        assert!(find(&root, "SF").is_some());
+        assert!(discover(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_games_dir_is_empty() {
+        let root = std::env::temp_dir().join(format!("rugen-nogames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(discover(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

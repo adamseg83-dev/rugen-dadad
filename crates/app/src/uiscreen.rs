@@ -47,6 +47,8 @@ pub enum UiKind {
     Teams(Mode),
     /// The fighter debugger's panel around a running match (`ui/debug.toml`).
     Debug,
+    /// Multi-game launcher (`ui/launcher.toml`).
+    Launcher,
 }
 
 /// A decoded RGBA image kept in memory and drawn through a `mem:<name>` asset key.
@@ -693,6 +695,7 @@ impl UiScreen {
             UiKind::Practice => "practice.toml",
             UiKind::Teams(_) => "teams.toml",
             UiKind::Debug => "debug.toml",
+            UiKind::Launcher => "launcher.toml",
         }
     }
 
@@ -1205,8 +1208,10 @@ impl UiScreen {
             challenge: Value::Null,
             teamstep: None,
         };
-        if kind == UiKind::Title {
-            s.load_title_facts(lib);
+        if kind == UiKind::Title || kind == UiKind::Launcher {
+            if kind == UiKind::Title {
+                s.load_title_facts(lib);
+            }
             s.lib = Some(lib.clone());
         }
         if kind == UiKind::Challenge {
@@ -1621,6 +1626,22 @@ impl UiScreen {
                 "keys": self.keys_json(),
                 "version": env!("CARGO_PKG_VERSION"),
             }),
+            UiKind::Launcher => {
+                let games = crate::games::discover(
+                    &self
+                        .lib
+                        .as_ref()
+                        .map(|l| l.root.clone())
+                        .unwrap_or_default(),
+                );
+                json!({
+                    "games": crate::launcher::rows(&games),
+                    "count": games.len(),
+                    "empty": games.is_empty(),
+                    "keys": self.keys_json(),
+                    "version": env!("CARGO_PKG_VERSION"),
+                })
+            }
             UiKind::Options | UiKind::Controls => {
                 let mut d = match &self.settings.controls {
                     Some(ctl) => ctl.data(&self.config, self.settings.ticks),
@@ -1990,6 +2011,10 @@ impl UiScreen {
                 sfx(sys.title.cancel_snd);
                 Some(Transition::Title)
             }
+            UiKind::Launcher => {
+                sfx(sys.title.cancel_snd);
+                Some(Transition::Quit)
+            }
             // B is a fight button: it must not quit the game, leave a result or the bindings page
             UiKind::Title
             | UiKind::Result
@@ -2288,9 +2313,11 @@ impl UiScreen {
             "profile" => Some(Transition::Profile),
             "challenge" => Some(Transition::Challenge),
             "practice" => Some(Transition::Practice),
+            "launch" => Some(Transition::LaunchGame(arg.to_string())),
             "back" | "title" if matches!(self.kind, UiKind::Options) => {
                 self.guard(Transition::Title, sys)
             }
+            "back" | "title" if self.kind == UiKind::Launcher => Some(Transition::Quit),
             "back" | "title" => Some(Transition::Title),
             "mode" => Some(match arg {
                 "arcade" => Transition::Select(Mode::Arcade),

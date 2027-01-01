@@ -1004,6 +1004,14 @@ turns = "ターンズ"
 turns_desc = "1 人ずつ、勝者が残る"
 waiting_for_np = "{p}P を待っています"
 
+[launcher]
+title = "ゲーム"
+pick_a_game = "ゲームを選ぶ"
+no_games = "ゲームがありません"
+drop_games = "MUGENのゲームは GAMES/ の下にそれぞれフォルダを作って入れてください"
+n_games = "{n} ゲーム"
+game_desc = "{chars} ファイター · {stages} ステージ"
+
 [title]
 exit = "終了"
 arenas = "アリーナ"

@@ -1001,6 +1001,14 @@ turns = "TURNS"
 turns_desc = "NACHEINANDER, DER SIEGER BLEIBT"
 waiting_for_np = "WARTE AUF {p}P"
 
+[launcher]
+title = "SPIELE"
+pick_a_game = "SPIEL WÄHLEN"
+no_games = "KEINE SPIELE GEFUNDEN"
+drop_games = "LEGE JEDES MUGEN-SPIEL IN EINEN EIGENEN ORDNER UNTER GAMES/"
+n_games = "{n} SPIELE"
+game_desc = "{chars} KÄMPFER · {stages} STAGES"
+
 [title]
 arenas = "ARENEN"
 desc_arcade = "Erklimm die Leiter gegen die CPU"

@@ -2,9 +2,10 @@
 //!
 //! ```text
 //! rugen [--root dir]                                            full game: title, select, fight
+//!   --game id                                                   open that folder under games/ (skip the launcher)
 //! rugen rugen://watch/CODE  |  rugen --url rugen://watch/CODE   straight to WATCH of that room (official server)
 //!   --no-update-check                                           skip this run's release check ([update] check = false: always)
-//!   --open online|profile|options|controls|practice|challenge   harness: start on that screen
+//!   --open online|profile|options|controls|practice|challenge|launcher   harness: start on that screen
 //!   --mouse 60:640,360,90:click,120:wheel=-1                    harness: cursor (window px), clicks, wheel
 //!   --window 1280x800                                           harness: window size (logical px), not fullscreen
 //! rugen view <char.def | file.sff> [action] [--shot out.png]   sprite / animation viewer
@@ -66,6 +67,7 @@ mod dojogen;
 mod fontgen;
 mod framestats;
 mod game;
+mod games;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod glibc_compat;
 mod gpu;
@@ -76,6 +78,7 @@ mod keylabel;
 mod kit;
 mod lang;
 mod latency;
+mod launcher;
 mod lifebar;
 mod link;
 mod machine;
@@ -94,6 +97,7 @@ mod roster;
 mod screeninfo;
 mod screenpack;
 mod select;
+mod selectdef;
 mod settings;
 mod settings_gen;
 mod smooth;
@@ -1119,17 +1123,19 @@ fn main() -> anyhow::Result<()> {
             };
             // harness: start on another screen (`--open online|profile`);
             // a link: straight to WATCH of that room
-            let start = match (opt("--url"), opt("--open").as_deref()) {
-                (Some(url), _) => match link::parse(&url) {
+            let start = match (opt("--url"), opt("--game"), opt("--open").as_deref()) {
+                (Some(url), _, _) => match link::parse(&url) {
                     Ok(link::Link::Watch(code)) => game::Transition::OnlineWatch(code),
                     Err(e) => anyhow::bail!("{e}"),
                 },
-                (None, Some("online")) => game::Transition::Online,
-                (None, Some("profile")) => game::Transition::Profile,
-                (None, Some("practice")) => game::Transition::Practice,
-                (None, Some("challenge")) => game::Transition::Challenge,
-                (None, Some("options")) => game::Transition::Options,
-                (None, Some("controls")) => game::Transition::Controls(0),
+                (None, Some(id), _) => game::Transition::LaunchGame(id),
+                (None, None, Some("online")) => game::Transition::Online,
+                (None, None, Some("profile")) => game::Transition::Profile,
+                (None, None, Some("practice")) => game::Transition::Practice,
+                (None, None, Some("challenge")) => game::Transition::Challenge,
+                (None, None, Some("options")) => game::Transition::Options,
+                (None, None, Some("controls")) => game::Transition::Controls(0),
+                (None, None, Some("launcher")) => game::Transition::Launcher,
                 _ => game::Transition::Title,
             };
             game::Shell::new(config, lib, start, false, harness, None).run()

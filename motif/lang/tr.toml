@@ -1001,6 +1001,14 @@ turns = "TURNS"
 turns_desc = "SIRAYLA, KAZANAN KALIR"
 waiting_for_np = "{p}P BEKLENİYOR"
 
+[launcher]
+title = "OYUNLAR"
+pick_a_game = "BİR OYUN SEÇ"
+no_games = "OYUN BULUNAMADI"
+drop_games = "HER MUGEN OYUNUNU GAMES/ ALTINDA KENDİ KLASÖRÜNE KOY"
+n_games = "{n} OYUN"
+game_desc = "{chars} DÖVÜŞÇÜ · {stages} SAHNE"
+
 [title]
 arenas = "ARENALAR"
 desc_arcade = "CPU'ya karşı merdiveni tırman"

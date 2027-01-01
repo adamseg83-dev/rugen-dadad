@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::gpu::Gpu;
 use crate::input::InputState;
 use crate::lang::t;
+use crate::launcher::LauncherScreen;
 use crate::online::{OnlineAuto, OnlineMatch, OnlineScreen};
 use crate::options::OptionsScreen;
 use crate::play::{FightSetup, Match};
@@ -166,6 +167,10 @@ pub enum Transition {
     /// the current match.
     Debugger,
     Quit,
+    /// Multi-game launcher (`games/` holds at least one MUGEN game).
+    Launcher,
+    /// Open the game folder `games/<id>`.
+    LaunchGame(String),
 }
 
 /// What the result screen shows after a match.
@@ -244,6 +249,7 @@ pub(crate) fn char_card(def: &std::path::Path) -> (String, Option<crate::uiscree
 enum Screen {
     Blank,
     Title(Box<TitleScreen>),
+    Launcher(Box<LauncherScreen>),
     Options(Box<OptionsScreen>),
     /// TOML-driven screen from `motif/ui/`.
     Ui(Box<UiScreen>),
@@ -353,6 +359,10 @@ pub fn parse_keys(s: &str) -> Vec<(u32, String, u32)> {
 pub struct Shell {
     config: Config,
     lib: Library,
+    /// The rugen install (chars/, stages/, games/); `lib` is this or a launched game.
+    home_lib: Library,
+    /// Game opened from the launcher, if any.
+    launched: Option<crate::games::Game>,
     data_dir: PathBuf,
     /// The online match the current fight belongs to.
     online_match: Option<OnlineMatch>,
@@ -505,6 +515,14 @@ impl Shell {
     ) -> Self {
         let mut lib = lib;
         lib.keep_originals = config.content.keep_originals;
+        let start = if matches!(start, Transition::Title)
+            && !quick
+            && !crate::games::discover(&lib.root).is_empty()
+        {
+            Transition::Launcher
+        } else {
+            start
+        };
         crate::themes::init(&lib);
         crate::lang::load(&lib.assets, &config.interface.lang);
         // convert and verify what is new in chars/ and stages/ in the
@@ -546,6 +564,8 @@ impl Shell {
             },
             saved: config.clone(),
             config,
+            home_lib: lib.clone(),
+            launched: None,
             lib,
             data_dir,
             theme_watch: crate::themes::is_user(&motif_dir)
@@ -967,7 +987,7 @@ impl Shell {
     }
 
     fn save_config(&self) {
-        match self.config.save(&self.lib.root) {
+        match self.config.save(&self.home_lib.root) {
             Ok(()) => log::info!("settings saved to rugen.toml"),
             Err(e) => log::warn!("settings not saved: {e}"),
         }
@@ -975,7 +995,11 @@ impl Shell {
 
     /// Switch to the configured UI theme: new motif dir, screenpack and fonts.
     fn reload_motif(&mut self) {
-        self.motif_dir = self.lib.motif_dir_for(&self.config.video.theme);
+        self.motif_dir = if let Some(g) = &self.launched {
+            crate::games::screenpack_dir(&g.path)
+        } else {
+            self.lib.motif_dir_for(&self.config.video.theme)
+        };
         match SystemData::load(&self.motif_dir, &self.data_dir) {
             Ok(s) => self.system = Some(s),
             Err(e) => log::warn!("system.def not loaded: {e:#}"),
@@ -983,6 +1007,72 @@ impl Shell {
         self.theme_watch = crate::themes::is_user(&self.motif_dir)
             .then(|| crate::themes::Watch::new(&self.motif_dir));
         log::info!("ui theme: {}", self.motif_dir.display());
+    }
+
+    /// Show the launcher (rugen theme, home library).
+    fn open_launcher(&mut self) {
+        self.booted = true;
+        self.play_system_music("title");
+        let games = crate::games::discover(&self.home_lib.root);
+        self.screen = match self.system.as_ref() {
+            Some(sys) if UiScreen::available(&self.motif_dir, UiKind::Launcher) => {
+                match UiScreen::load(
+                    UiKind::Launcher,
+                    &self.motif_dir,
+                    &self.home_lib.root,
+                    sys,
+                    &self.config,
+                    &self.home_lib,
+                ) {
+                    Ok(u) => Screen::Ui(Box::new(u)),
+                    Err(e) => {
+                        log::error!("ui/launcher.toml: {e:#}");
+                        Screen::Launcher(Box::new(LauncherScreen::new(games)))
+                    }
+                }
+            }
+            Some(_) => Screen::Launcher(Box::new(LauncherScreen::new(games))),
+            None => {
+                log::error!("no system.def: cannot show the launcher");
+                self.quit = true;
+                Screen::Blank
+            }
+        };
+    }
+
+    /// Load a game folder: its chars/, stages/ and data/ screenpack.
+    fn enter_game(&mut self, game: crate::games::Game) {
+        log::info!("launching game {} ({})", game.name, game.path.display());
+        self.lib = Library::for_game(&self.home_lib, game.path.clone());
+        self.lib.keep_originals = self.config.content.keep_originals;
+        self.data_dir = self.lib.data_dir();
+        self.motif_dir = crate::games::screenpack_dir(&game.path);
+        self.launched = Some(game);
+        self.booted = false;
+        self.theme_watch = None;
+        match SystemData::load(&self.motif_dir, &self.data_dir) {
+            Ok(s) => self.system = Some(s),
+            Err(e) => log::warn!("system.def not loaded: {e:#}"),
+        }
+        if !self.quick {
+            self.lib.tidy();
+            crate::prepare::reload(&self.lib);
+        }
+    }
+
+    /// Back to the rugen install after a launched game.
+    fn leave_game(&mut self) {
+        if self.launched.is_none() {
+            return;
+        }
+        self.launched = None;
+        self.lib = self.home_lib.clone();
+        self.lib.bind_cache();
+        self.data_dir = self.lib.data_dir();
+        self.reload_motif();
+        if !self.quick {
+            crate::prepare::reload(&self.lib);
+        }
     }
 
     /// A file of the active user theme was saved: reload `system.def` (fonts,
@@ -1387,6 +1477,19 @@ impl Shell {
                 log::info!("quit requested");
                 self.quit = true;
             }
+            Transition::Launcher => {
+                self.leave_game();
+                self.open_launcher();
+            }
+            Transition::LaunchGame(id) => {
+                if let Some(game) = crate::games::find(&self.home_lib.root, &id) {
+                    self.enter_game(game);
+                    self.transition(Transition::Title);
+                } else {
+                    log::warn!("games/{id}: not found");
+                    self.open_launcher();
+                }
+            }
             Transition::Netplay => {
                 let n = self.config.net.clone();
                 let resolve = |me: &Self, id: &str| -> Option<PathBuf> {
@@ -1725,6 +1828,13 @@ impl Shell {
                     });
                 self.transition(t);
             }
+            Transition::Title
+                if self.launched.is_none()
+                    && !self.quick
+                    && !crate::games::discover(&self.home_lib.root).is_empty() =>
+            {
+                self.transition(Transition::Launcher);
+            }
             Transition::Title => {
                 // leaving the online flow drops a parked matchup (the worker leaves it)
                 self.parked_online = None;
@@ -1749,11 +1859,21 @@ impl Shell {
                             Ok(u) => Screen::Ui(Box::new(u)),
                             Err(e) => {
                                 log::error!("ui/title.toml: {e:#}");
-                                Screen::Title(Box::new(TitleScreen::new(sys, netplay, lessons)))
+                                Screen::Title(Box::new(TitleScreen::new(
+                                    sys,
+                                    netplay,
+                                    lessons,
+                                    self.launched.is_some(),
+                                )))
                             }
                         }
                     }
-                    Some(sys) => Screen::Title(Box::new(TitleScreen::new(sys, netplay, lessons))),
+                    Some(sys) => Screen::Title(Box::new(TitleScreen::new(
+                        sys,
+                        netplay,
+                        lessons,
+                        self.launched.is_some(),
+                    ))),
                     None => {
                         log::error!("no system.def: cannot show the title screen");
                         self.quit = true;
@@ -2477,6 +2597,11 @@ impl Shell {
                     next = t.tick(pressed, sys, &mut |s| sfx_queue.push(s));
                 }
             }
+            Screen::Launcher(l) => {
+                if let Some(sys) = self.system.as_ref() {
+                    next = l.tick(pressed, sys, &mut |s| sfx_queue.push(s));
+                }
+            }
             Screen::Options(o) => {
                 if let Some(sys) = self.system.as_ref() {
                     next = o.tick(pressed, sys, &mut |snd| sfx_queue.push(snd));
@@ -2890,6 +3015,7 @@ impl Shell {
                 None => unreachable!(),
             },
             (Screen::Title(t), Some(sys)) => t.render(r, sys),
+            (Screen::Launcher(l), Some(sys)) => l.render(r, sys),
             (Screen::Select(s), Some(sys)) => s.render(r, sys),
             (Screen::Options(o), Some(sys)) => o.render(r, sys),
             (Screen::Ui(u), Some(sys)) => u.render(r, sys),
@@ -2973,6 +3099,7 @@ impl Shell {
             let name = match &self.screen {
                 Screen::Blank => "blank".to_string(),
                 Screen::Title(_) => "title(legacy)".into(),
+                Screen::Launcher(_) => "launcher(legacy)".into(),
                 Screen::Options(_) => "options(legacy)".into(),
                 Screen::Ui(u) => format!("{:?}", u.kind).to_lowercase(),
                 Screen::Online(_) => "online".into(),
@@ -3163,12 +3290,26 @@ impl Shell {
     /// Esc: back / cancel on every screen, the pause menu in a fight.
     fn escape(&mut self) {
         match self.screen {
-            Screen::Title(_) | Screen::Blank => self.quit = true,
+            Screen::Title(_) | Screen::Blank => {
+                if self.launched.is_some() {
+                    self.transition(Transition::Launcher);
+                } else {
+                    self.quit = true;
+                }
+            }
+            Screen::Launcher(_) => self.quit = true,
             // the first Esc on the title only moves to EXIT
             Screen::Ui(ref mut u) if u.kind == UiKind::Title => {
                 if !u.focus_exit() {
-                    self.quit = true;
+                    if self.launched.is_some() {
+                        self.transition(Transition::Launcher);
+                    } else {
+                        self.quit = true;
+                    }
                 }
+            }
+            Screen::Ui(ref mut u) if u.kind == UiKind::Launcher => {
+                self.quit = true;
             }
             Screen::Ui(ref mut u) => {
                 let kind = u.kind;

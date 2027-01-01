@@ -1001,6 +1001,14 @@ turns = "TURNS"
 turns_desc = "SATU PER SATU, PEMENANG BERTAHAN"
 waiting_for_np = "MENUNGGU {p}P"
 
+[launcher]
+title = "GIM"
+pick_a_game = "PILIH GIM"
+no_games = "TIDAK ADA GIM"
+drop_games = "LETAKKAN SETIAP GIM MUGEN DI FOLDER SENDIRI DI BAWAH GAMES/"
+n_games = "{n} GIM"
+game_desc = "{chars} PETARUNG · {stages} PANGGUNG"
+
 [title]
 arenas = "ARENA"
 desc_arcade = "Naiki tangga melawan CPU"

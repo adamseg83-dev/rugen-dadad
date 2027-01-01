@@ -1,5 +1,16 @@
 # TODO
 
+## Multi-game launcher (this branch)
+
+- [x] Launcher when `games/` holds a valid MUGEN game; no `games/` keeps
+  the single-game title. Per-game screenpack, roster, stages; EXIT
+  returns to the launcher.
+- [x] Classic select follows `select.def` order (empty slots, randomselect,
+  per-char stages). Chars in `chars/` missing from `select.def` stay off
+  the classic grid.
+- [x] Select grid scrolls when the roster is larger than `rows` × `columns`.
+
+
 Open work for the next pass. Each item needs: a fix in both themes where it
 touches UI (ink and dojo), tests where the sim or a parser changes,
 screenshots checked by eye, `cargo fmt --all --check`, `cargo clippy
