@@ -35,25 +35,16 @@ and sparks). A fight needs those files.
 The bundled screenpack and fight data load from the app's private files.
 They do not need an SD card, and they do not wait for the games folder.
 
-Internal storage is the default games folder when the app can write it:
-
-- **Internal storage**: `/storage/emulated/0/rugen`
-- **SD card**: `/storage/<card-id>/rugen` (optional)
-
-If internal storage is not writable yet, the app asks. Allow all-files
-access when Android asks. A file manager can then open that folder.
-Newer Android does not let a file manager open `Android/data`, so games
-are not stored there.
-
-You can also put a `rugen` folder in Download or Documents:
+First launch uses the app's private folder and asks for no storage
+permission:
 
 ```text
-/storage/emulated/0/Download/rugen/games/kof/
-/storage/emulated/0/Documents/rugen/games/kof/
+/data/user/0/dev.rugen.app/files/rugen/
 ```
 
-The launcher lists games from those folders when the app can read them.
-Single fighters still go in the chosen folder's `chars/`.
+The app does not open the all-files access screen. That screen was being
+relaunched until the phone stopped responding. A file manager on Android
+13 usually cannot browse this private folder.
 
 The chosen folder looks like this:
 
@@ -70,7 +61,7 @@ rugen/
 Put each game in `games/`:
 
 ```text
-/storage/emulated/0/rugen/games/kof/
+/data/user/0/dev.rugen.app/files/rugen/games/kof/
   chars/
   stages/
   data/system.def
@@ -78,12 +69,11 @@ Put each game in `games/`:
 ```
 
 There is no limit on how many games you add. The launcher lists every
-valid folder under `games/`. GAME FOLDER on the launcher asks again
-where the files live.
+valid folder under `games/`.
 
 A game folder is the same layout as on desktop. See [games.md](games.md).
 
-USB or a file manager can write the chosen folder. No root is required.
+The private folder is not visible in a normal file manager on Android 13.
 
 ## Characters and stages
 

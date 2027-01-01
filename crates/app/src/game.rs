@@ -3639,8 +3639,7 @@ impl ApplicationHandler for Shell {
         {
             self.fatal = None;
         }
-        if let Some(root) = crate::android::retry_pending() {
-            let _ = root;
+        if crate::android::retry_pending().is_some() {
             self.adopt_android_root();
             self.storage_ask = crate::android::needs_choice();
         }
@@ -3772,10 +3771,6 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.storage_ask && crate::android::retry_pending().is_some() {
-            self.adopt_android_root();
-            self.storage_ask = crate::android::needs_choice();
-        }
         let now = Instant::now();
         if self.vsync_paced && self.gpu.is_some() {
             // ticks run in the redraw; keep them going when the compositor

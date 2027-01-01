@@ -1,31 +1,21 @@
 //! Android paths, asset extract, and the activity entry.
 //!
-//! Game files live in a folder the player can open in a file manager.
-//! The first launch asks whether that folder is on internal storage or
-//! on the SD card:
+//! First launch uses the app's private folder and asks for no storage
+//! permission. The all-files settings screen is never opened.
 //!
 //! ```text
-//! /storage/emulated/0/rugen/     internal storage
-//! /storage/<id>/rugen/           SD card
-//!   games/   chars/   stages/   themes/
+//! <private>/rugen/   games/   chars/   stages/   themes/
 //! ```
 //!
-//! Put each full MUGEN game in `games/<name>/`. The choice is remembered
-//! in the app's private files. Bundled `motif/` and `data/` are copied
-//! from the APK assets into that private storage. Newer Android does not
-//! let a file manager open `Android/data`, so games are not stored there.
-//! `Download/rugen` and `Documents/rugen` are also scanned when those
-//! folders exist and the app can read them.
+//! Bundled `motif/` and `data/` are copied from the APK assets into
+//! private storage. GAME FOLDER can still offer a shared path. A failed
+//! write stays on the ask screen and does not start a settings activity.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
 use rugen_content::Library;
-
-/// Package id.
-#[cfg(target_os = "android")]
-pub const PACKAGE: &str = "dev.rugen.app";
 
 /// Shared internal storage root the player can browse.
 pub const INTERNAL_ROOT: &str = "/storage/emulated/0/rugen";
@@ -172,7 +162,7 @@ pub fn sd_root_now() -> Option<PathBuf> {
     }
     #[cfg(target_os = "android")]
     {
-        return sd_root_from_app_dirs();
+        sd_root_from_app_dirs()
     }
     #[cfg(not(target_os = "android"))]
     None
@@ -269,7 +259,8 @@ pub fn choose(volume: Volume) -> Result<PathBuf, Ask> {
         }
         Err(e) => {
             log::warn!("android content {}: {e}", root.display());
-            request_shared_access();
+            // Do not open the all-files settings screen. That activity was
+            // relaunched from the event loop and froze the phone.
             let ask = Ask::NeedAccess { volume };
             set_ask(Some(ask.clone()));
             Err(ask)
@@ -277,14 +268,25 @@ pub fn choose(volume: Volume) -> Result<PathBuf, Ask> {
     }
 }
 
-/// After the player returns from the system permission screen, try the
-/// folder again.
+/// Retry a folder that was not writable. This never opens a permission
+/// screen, so resume and the event loop can call it safely.
 pub fn retry_pending() -> Option<PathBuf> {
     let volume = match ask() {
         Some(Ask::NeedAccess { volume }) => volume,
         _ => return None,
     };
-    choose(volume).ok()
+    let root = root_for(volume)?;
+    prepare_root(&root).ok()?;
+    save_choice(volume);
+    set_root(root.clone());
+    set_ask(None);
+    Some(root)
+}
+
+/// Shared-storage permission is never requested. Returns false every time.
+#[cfg(test)]
+pub fn request_shared_access() -> bool {
+    false
 }
 
 pub fn cancel_choice() {
@@ -321,7 +323,7 @@ pub fn assets_dir(private: &Path) -> PathBuf {
 }
 
 /// Content root used until a shared games folder is writable.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(test)]
 pub fn pending_content_root(private: &Path) -> PathBuf {
     private.join("pending")
 }
@@ -392,34 +394,24 @@ fn safe_asset_rel(path: &str) -> Option<String> {
     Some(path.to_string())
 }
 
-/// Start-up: private dir, saved choice, internal storage, or ask.
-/// The screenpack lives in the extracted assets, so a missing SD card
-/// does not block launch. Internal storage is the default when that
-/// folder is writable. SD stays optional.
+/// App folder that is always writable and needs no storage permission.
+#[cfg(any(test, target_os = "android"))]
+pub fn private_content_root(private: &Path) -> PathBuf {
+    private.join("rugen")
+}
+
+/// Start-up uses the app's private folder. Shared storage is not opened
+/// here, and no permission screen is shown.
 #[cfg(target_os = "android")]
 pub fn boot_storage(private: PathBuf, assets: PathBuf) {
     *PRIVATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(private.clone());
     *ASSETS.lock().unwrap_or_else(|e| e.into_inner()) = Some(assets.clone());
-    if let Some(volume) = load_choice()
-        && let Some(root) = root_for(volume)
-        && prepare_root(&root).is_ok()
-    {
-        set_paths(root, assets);
-        set_ask(None);
-        return;
+    let root = private_content_root(&private);
+    if let Err(e) = prepare_root(&root) {
+        note(&format!("private content {}: {e}", root.display()));
     }
-    if prepare_root(&internal_root()).is_ok() {
-        save_choice(Volume::Internal);
-        set_paths(internal_root(), assets);
-        set_ask(None);
-        return;
-    }
-    // Temporary private folder so the engine can start. Games are not
-    // stored here; the ask screen runs before the launcher.
-    let pending = pending_content_root(&private);
-    let _ = std::fs::create_dir_all(pending.join("games"));
-    set_paths(pending, assets);
-    set_ask(Some(Ask::Pick { can_cancel: false }));
+    set_paths(root, assets);
+    set_ask(None);
 }
 
 #[cfg(target_os = "android")]
@@ -441,16 +433,6 @@ fn sd_root_from_app_dirs() -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Ask for the permission that lets the app write the shared folder.
-pub fn request_shared_access() {
-    #[cfg(target_os = "android")]
-    {
-        if let Err(e) = jni_request_access() {
-            log::warn!("android storage permission: {e}");
-        }
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -475,76 +457,6 @@ fn with_jni<T>(
         let _ = env.exception_clear();
     }
     out
-}
-
-#[cfg(target_os = "android")]
-fn jni_request_access() -> Result<(), String> {
-    let sdk = winit::platform::android::activity::AndroidApp::sdk_version();
-    with_jni(|env, activity| {
-        if sdk >= 30 {
-            let managed = env
-                .call_static_method(
-                    "android/os/Environment",
-                    "isExternalStorageManager",
-                    "()Z",
-                    &[],
-                )?
-                .z()?;
-            if managed {
-                return Ok(());
-            }
-            start_all_files_settings(env, activity)?;
-            return Ok(());
-        }
-        let perm = env.new_string("android.permission.WRITE_EXTERNAL_STORAGE")?;
-        let class = env.find_class("java/lang/String")?;
-        let arr = env.new_object_array(1, class, perm)?;
-        env.call_method(
-            activity,
-            "requestPermissions",
-            "([Ljava/lang/String;I)V",
-            &[
-                jni::objects::JValue::Object(&arr),
-                jni::objects::JValue::Int(7),
-            ],
-        )?;
-        Ok(())
-    })
-}
-
-#[cfg(target_os = "android")]
-fn start_all_files_settings(
-    env: &mut jni::JNIEnv,
-    activity: jni::objects::JObject,
-) -> jni::errors::Result<()> {
-    let action = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
-    let intent = env.new_object(
-        "android/content/Intent",
-        "(Ljava/lang/String;)V",
-        &[jni::objects::JValue::Object(&action)],
-    )?;
-    let uri_text = env.new_string(format!("package:{PACKAGE}"))?;
-    let uri = env
-        .call_static_method(
-            "android/net/Uri",
-            "parse",
-            "(Ljava/lang/String;)Landroid/net/Uri;",
-            &[jni::objects::JValue::Object(&uri_text)],
-        )?
-        .l()?;
-    env.call_method(
-        &intent,
-        "setData",
-        "(Landroid/net/Uri;)Landroid/content/Intent;",
-        &[jni::objects::JValue::Object(&uri)],
-    )?;
-    env.call_method(
-        activity,
-        "startActivity",
-        "(Landroid/content/Intent;)V",
-        &[jni::objects::JValue::Object(&intent)],
-    )?;
-    Ok(())
 }
 
 #[cfg(target_os = "android")]
@@ -697,7 +609,7 @@ pub fn draw_ask(r: &mut rugen_render::Renderer, cam: &rugen_render::Camera, ww: 
                     h: 0.16,
                 },
                 [0.42, 0.28, 0.12, 1.0],
-                "ALLOW ALL FILES ACCESS",
+                "SHARED FOLDER NOT WRITABLE",
             );
             paint(
                 r,
@@ -781,9 +693,6 @@ pub fn tap_ask(x: f32, y: f32, ww: f32, wh: f32) -> Option<PathBuf> {
             }
         }
         Ask::NeedAccess { volume } => {
-            if hit(0.08, 0.44, 0.84, 0.16) {
-                request_shared_access();
-            }
             if hit(0.10, 0.66, 0.80, 0.12) {
                 return choose(volume).ok();
             }
@@ -1730,6 +1639,41 @@ mod tests {
             "empty assets must not pretend the screenpack is in pending"
         );
         let _ = std::fs::remove_dir_all(&private);
+    }
+
+    #[test]
+    fn shared_folder_failure_never_requests_access() {
+        set_ask(Some(Ask::NeedAccess {
+            volume: Volume::Internal,
+        }));
+        for _ in 0..30 {
+            assert!(!request_shared_access());
+            let _ = retry_pending();
+        }
+        assert!(matches!(ask(), Some(Ask::NeedAccess { .. }) | None));
+        set_ask(None);
+    }
+
+    #[test]
+    fn settings_activity_is_not_started_from_storage_code() {
+        let android = include_str!("android.rs");
+        let game = include_str!("game.rs");
+        let settings = ["MANAGE_APP_ALL_FILES", "_ACCESS_PERMISSION"].concat();
+        let launch = ["start", "Activity"].concat();
+        assert!(!android.contains(&settings));
+        assert!(!android.contains(&launch));
+        let wait = game.split("fn about_to_wait").nth(1).unwrap_or("");
+        let retry = ["retry", "_pending"].concat();
+        assert!(!wait.contains(&retry));
+    }
+
+    #[test]
+    fn private_root_needs_no_shared_folder() {
+        let private = Path::new("/data/user/0/dev.rugen.app/files");
+        assert_eq!(
+            private_content_root(private),
+            PathBuf::from("/data/user/0/dev.rugen.app/files/rugen")
+        );
     }
 
     #[test]

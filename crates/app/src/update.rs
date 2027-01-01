@@ -52,7 +52,6 @@ pub fn launch(lib: &Library, config: &Config, args: &[String]) {
     {
         let _ = (lib, config, args);
         log::info!("update: off on Android");
-        return;
     }
     #[cfg(not(target_os = "android"))]
     {
