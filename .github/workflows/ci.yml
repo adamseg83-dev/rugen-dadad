@@ -44,6 +44,11 @@ jobs:
       - run: scripts/android-apk.sh
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rugen-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
   # Windows and macOS runners cost 2x / 10x minutes on the free tier:
   # only run them on main, not on every PR push.
