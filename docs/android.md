@@ -18,27 +18,66 @@ Needs a JDK 17+, the Android SDK (platform 34, build-tools 34), NDK, and
 when they are missing. Set `ANDROID_HOME` if the SDK is not in
 `~/android-sdk`.
 
+## What the APK already contains
+
+The APK always includes the engine screenpack (Shonen Ink and Dojo) and
+the built-in stages (`training`, `ink_dojo`, `ink_arena`,
+`night_festival`).
+
+It does **not** include characters. Add your own fighters.
+
+When `reference/mugen-1.1b1` was present at build time, the APK also
+contains the shared fight files (`common1.cns` and the matching sounds
+and sparks). A fight needs those files.
+
 ## Where games go
 
-On the device, open the folder the launcher prints:
+On first launch the app asks where to keep game files:
+
+- **Internal storage**: `/storage/emulated/0/rugen`
+- **SD card**: `/storage/<card-id>/rugen`
+
+Allow all-files access when Android asks. A file manager can then open
+that folder. Newer Android does not let a file manager open
+`Android/data`, so games are not stored there.
+
+The chosen folder looks like this:
 
 ```text
-Android/data/dev.rugen.app/files/rugen/
+rugen/
   games/     one folder per full MUGEN game
   chars/     single fighters
   stages/    single stages
   themes/    user themes
   touch.json saved touch layout
+  README.txt
 ```
 
-A game folder is the same layout as on desktop: `chars/`, `stages/`, and
-`data/` with `system.def` and `select.def`. See [games.md](games.md).
+Put each game in `games/`:
 
-The APK already contains the engine motif and, when the reference MUGEN
-data was present at build time, `common1.cns` and the shared fight files.
-Copy those into the content folder only if you want to replace them.
+```text
+/storage/emulated/0/rugen/games/kof/
+  chars/
+  stages/
+  data/system.def
+  data/select.def
+```
 
-USB or a file manager can write that folder. No root is required.
+There is no limit on how many games you add. The launcher lists every
+valid folder under `games/`. GAME FOLDER on the launcher asks again
+where the files live.
+
+A game folder is the same layout as on desktop. See [games.md](games.md).
+
+USB or a file manager can write the chosen folder. No root is required.
+
+## Characters and stages
+
+By default the classic select lists every fighter in `chars/` and every
+stage in `stages/`. `select.def` still sets the order of the names it
+lists, and `hidden = 1` still hides a fighter. OPTIONS › GAMEPLAY ›
+ROSTER › SELECT.DEF restores the classic rule: a name the file never
+lists stays off the grid.
 
 ## Touch controls
 

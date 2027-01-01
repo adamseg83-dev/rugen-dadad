@@ -31,7 +31,8 @@ impl LauncherScreen {
         sys: &SystemData,
         sfx: &mut dyn FnMut(Option<(i32, i32)>),
     ) -> Option<Transition> {
-        let n = self.games.len() + 1; // last row: EXIT
+        let extra = usize::from(crate::android::content_root().is_some());
+        let n = self.games.len() + extra + 1; // GAME FOLDER on Android, then EXIT
         let any = |f: fn(&Buttons) -> bool| pressed.iter().any(f);
         if n == 0 {
             return Some(Transition::Quit);
@@ -52,10 +53,13 @@ impl LauncherScreen {
         }
         if any(|b| b.a || b.b || b.c || b.x || b.y || b.z || b.s) {
             sfx(sys.title.done_snd);
-            if self.cursor >= self.games.len() {
-                return Some(Transition::Quit);
+            if self.cursor < self.games.len() {
+                return Some(Transition::LaunchGame(self.games[self.cursor].id.clone()));
             }
-            return Some(Transition::LaunchGame(self.games[self.cursor].id.clone()));
+            if extra == 1 && self.cursor == self.games.len() {
+                return Some(Transition::Storage);
+            }
+            return Some(Transition::Quit);
         }
         None
     }
@@ -74,13 +78,16 @@ impl LauncherScreen {
             [sys.title.menu_pos[0], 24.0],
         );
         let hint = if self.games.is_empty() {
-            t("launcher.no_games").to_string()
+            drop_hint()
         } else {
             tf("launcher.n_games", &[("n", &self.games.len())])
         };
         sys.text(r, sys.title.item_font, &hint, [sys.title.menu_pos[0], 42.0]);
         let visible = sys.title.visible_items.max(1);
         let mut labels: Vec<String> = self.games.iter().map(|g| g.name.clone()).collect();
+        if crate::android::content_root().is_some() {
+            labels.push(t("launcher.game_folder").to_string());
+        }
         labels.push(t("title.exit").to_string());
         for (i, label) in labels.iter().enumerate().skip(self.top).take(visible) {
             let row = (i - self.top) as f32;
@@ -108,7 +115,10 @@ impl LauncherScreen {
 
 fn drop_hint() -> String {
     if let Some(root) = crate::android::content_root() {
-        tf("launcher.drop_games_at", &[("path", &root.display())])
+        tf(
+            "launcher.drop_games_at",
+            &[("path", &root.join("games").display())],
+        )
     } else {
         t("launcher.drop_games").to_string()
     }
@@ -136,6 +146,14 @@ pub fn rows(games: &[Game]) -> Vec<serde_json::Value> {
             "title": t("launcher.no_games"),
             "desc": drop_hint(),
             "action": "",
+        }));
+    }
+    if crate::android::content_root().is_some() {
+        out.push(serde_json::json!({
+            "id": "storage",
+            "title": t("launcher.game_folder"),
+            "desc": drop_hint(),
+            "action": "storage",
         }));
     }
     out

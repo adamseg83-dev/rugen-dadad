@@ -1101,7 +1101,13 @@ fn close_color(a: [f32; 3], b: [f32; 3]) -> bool {
 }
 
 /// Window pixel → the fight camera's logical space (full-surface mapping).
-fn window_to_logical(cam: &rugen_render::Camera, ww: f32, wh: f32, px: f32, py: f32) -> (f32, f32) {
+pub(crate) fn window_to_logical(
+    cam: &rugen_render::Camera,
+    ww: f32,
+    wh: f32,
+    px: f32,
+    py: f32,
+) -> (f32, f32) {
     let ndc_x = px / ww.max(1.0) * 2.0 - 1.0;
     let ndc_y = 1.0 - py / wh.max(1.0) * 2.0;
     let lx = cam.center[0] + ndc_x * (cam.screen[0] * 0.5) / cam.zoom.max(0.001);
@@ -1110,8 +1116,14 @@ fn window_to_logical(cam: &rugen_render::Camera, ww: f32, wh: f32, px: f32, py: 
 }
 
 /// 5×7 labels, drawn as small rects so the overlay needs no font file.
-fn draw_label(r: &mut Renderer, text: &str, min: [f32; 2], max: [f32; 2], ink: [f32; 4]) {
-    let chars: Vec<char> = text.chars().take(18).collect();
+pub(crate) fn draw_label(
+    r: &mut Renderer,
+    text: &str,
+    min: [f32; 2],
+    max: [f32; 2],
+    ink: [f32; 4],
+) {
+    let chars: Vec<char> = text.chars().take(42).collect();
     if chars.is_empty() {
         return;
     }
@@ -1181,6 +1193,10 @@ fn glyph(ch: char) -> Option<[u8; 7]> {
         ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '/' => [0x01, 0x02, 0x04, 0x04, 0x08, 0x10, 0x10],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
         ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         _ => return None,
     })

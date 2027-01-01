@@ -2,8 +2,10 @@
 //! fed by the content library (portraits come from the cache manifests).
 //!
 //! When a `select.def` is present the grid follows its `[Characters]`
-//! order (empty slots, `randomselect`, per-character stages). Characters
-//! in `chars/` that the file never names stay off this classic grid.
+//! order (empty slots, `randomselect`, per-character stages). With
+//! `[game] roster = "auto"` (the default) every other fighter in `chars/`
+//! is added after that order. `roster = "select"` keeps the classic rule:
+//! a name `select.def` never lists stays off the grid.
 //! The visible window is `rows` × `columns`; a larger roster scrolls so
 //! every slot stays reachable. Screenpacks whose roster fits do not scroll.
 
@@ -89,7 +91,13 @@ pub fn roster_rows(slots: usize, columns: usize) -> i32 {
 }
 
 impl SelectScreen {
-    pub fn new(mode: Mode, sys: &SystemData, lib: &Library, ai_level: i32) -> Self {
+    pub fn new(
+        mode: Mode,
+        sys: &SystemData,
+        lib: &Library,
+        ai_level: i32,
+        strict_roster: bool,
+    ) -> Self {
         let bg = match StageVisual::load_prefixed(&sys.def_path, "selectbg", Some(&sys.sff_path)) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -129,7 +137,12 @@ impl SelectScreen {
                 for c in &mut cells {
                     c.stage = selectdef::stage_for(def, &c.manifest.id);
                 }
-                selectdef::layout(def, &ids)
+                let cells = if strict_roster {
+                    selectdef::layout(def, &ids)
+                } else {
+                    selectdef::layout_auto(def, &ids)
+                };
+                cells
                     .into_iter()
                     .map(|c| match c {
                         LayoutCell::Char(i) => Slot::Char(i),
@@ -140,7 +153,7 @@ impl SelectScreen {
             }
             None => (0..cells.len()).map(Slot::Char).collect(),
         };
-        let stages = stage_list(lib, parsed.as_ref());
+        let stages = stage_list(lib, parsed.as_ref(), !strict_roster);
         let human = match mode {
             Mode::Versus => [true, true],
             Mode::Arcade
@@ -742,7 +755,7 @@ impl SelectScreen {
     }
 }
 
-fn stage_list(lib: &Library, def: Option<&selectdef::SelectDef>) -> Vec<Entry> {
+fn stage_list(lib: &Library, def: Option<&selectdef::SelectDef>, append_rest: bool) -> Vec<Entry> {
     let all = lib.stages();
     let Some(def) = def else {
         return all;
@@ -787,7 +800,17 @@ fn stage_list(lib: &Library, def: Option<&selectdef::SelectDef>) -> Vec<Entry> {
             }
         }
     }
-    if out.is_empty() { all } else { out }
+    if out.is_empty() {
+        return all;
+    }
+    if append_rest {
+        for e in all {
+            if !out.iter().any(|o| o.id == e.id) {
+                out.push(e);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

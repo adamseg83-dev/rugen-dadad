@@ -27,9 +27,11 @@ To host several full MUGEN games, put each one in its own folder under
 `games/` (`chars/`, `stages/`, `data/` with `system.def` and `select.def`).
 rugen then opens a launcher; see [docs/games.md](docs/games.md).
 
-Android: `scripts/android-apk.sh` builds an arm64 APK. Copy games into
-the folder the launcher shows. In a fight, EDIT changes touch buttons,
-including a combo such as `D,B,D,B,a` on one button. See
+Android: `scripts/android-apk.sh` builds an arm64 APK. The first launch
+asks for internal storage or the SD card, then tells you to put each
+game in `games/` inside that folder. The APK includes the screenpack
+and built-in stages, and no characters. In a fight, EDIT changes touch
+buttons, including a combo such as `D,B,D,B,a` on one button. See
 [docs/android.md](docs/android.md).
 
 ```sh

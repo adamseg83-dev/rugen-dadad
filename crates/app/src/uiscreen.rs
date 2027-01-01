@@ -2314,6 +2314,7 @@ impl UiScreen {
             "challenge" => Some(Transition::Challenge),
             "practice" => Some(Transition::Practice),
             "launch" => Some(Transition::LaunchGame(arg.to_string())),
+            "storage" => Some(Transition::Storage),
             "back" | "title" if matches!(self.kind, UiKind::Options) => {
                 self.guard(Transition::Title, sys)
             }

@@ -176,6 +176,19 @@ fn rows(tab: usize, c: &Config) -> Vec<Row> {
                 format!("{:.2}", c.camera.zoom_in),
                 t("options.camera_zoom_in_help"),
             ),
+            row(
+                "roster",
+                t("options.roster"),
+                Widget::Choice(
+                    vec![
+                        t("options.roster_auto").into(),
+                        t("options.roster_select").into(),
+                    ],
+                    Some(usize::from(c.game.roster.eq_ignore_ascii_case("select"))),
+                ),
+                String::new(),
+                t("options.roster_help"),
+            ),
         ],
         "video" => vec![
             row(
@@ -818,6 +831,13 @@ pub fn adjust(c: &mut Config, id: &str, dir: i32, wrap: bool) -> bool {
             c.game.fighter_size = FighterSize::ALL[cycle(cur, FighterSize::ALL.len())];
         }
         "air_jumps" => c.game.air_jumps = cycle(c.game.air_jumps.clamp(0, 3) as usize, 4) as i32,
+        "roster" => {
+            c.game.roster = if c.game.roster.eq_ignore_ascii_case("select") {
+                "auto".into()
+            } else {
+                "select".into()
+            };
+        }
         "round_time" => {
             let cur = ROUND_TIMES
                 .iter()
@@ -903,6 +923,13 @@ pub fn pick(c: &mut Config, id: &str, value: &str) -> bool {
             c.game.fighter_size = FighterSize::ALL[i.min(FighterSize::ALL.len() - 1)];
         }
         "air_jumps" => c.game.air_jumps = i.min(3) as i32,
+        "roster" => {
+            c.game.roster = if i == 0 {
+                "auto".into()
+            } else {
+                "select".into()
+            };
+        }
         "round_time" => c.game.round_time = ROUND_TIMES[i.min(ROUND_TIMES.len() - 1)],
         "profile" => c.video.profile = crate::deck::PROFILES[i.min(2)].into(),
         "render_scale" => {

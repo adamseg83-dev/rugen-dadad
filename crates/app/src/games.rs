@@ -151,6 +151,17 @@ mod tests {
     }
 
     #[test]
+    fn discovers_as_many_games_as_are_installed() {
+        let root = std::env::temp_dir().join(format!("rugen-many-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for i in 0..24 {
+            write_game(&root, &format!("game{i:02}"), &format!("Game {i:02}"));
+        }
+        assert_eq!(discover(&root).len(), 24);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn missing_games_dir_is_empty() {
         let root = std::env::temp_dir().join(format!("rugen-nogames-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

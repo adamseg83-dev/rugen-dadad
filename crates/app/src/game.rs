@@ -171,6 +171,8 @@ pub enum Transition {
     Launcher,
     /// Open the game folder `games/<id>`.
     LaunchGame(String),
+    /// Android: ask again where game files are stored.
+    Storage,
 }
 
 /// What the result screen shows after a match.
@@ -471,6 +473,8 @@ pub struct Shell {
     /// The next fight, loaded as the versus screen came up so its sprites
     /// go to the GPU while the screen shows (keyed by the setup it is for).
     warm_fight: Option<(String, Config, Box<Match>)>,
+    /// Android first launch: ask internal storage or SD card.
+    storage_ask: bool,
 }
 
 /// What a fight loaded ahead on the versus screen is good for: this setup
@@ -633,6 +637,7 @@ impl Shell {
             touch: crate::touch::TouchPad::open(touch_path),
             touch_at: (0.0, 0.0),
             warm_fight: None,
+            storage_ask: crate::android::needs_choice(),
         }
     }
 
@@ -1042,6 +1047,29 @@ impl Shell {
         self.theme_watch = crate::themes::is_user(&self.motif_dir)
             .then(|| crate::themes::Watch::new(&self.motif_dir));
         log::info!("ui theme: {}", self.motif_dir.display());
+    }
+
+    /// Point the shell at the folder the player just chose.
+    fn adopt_android_root(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            let mut lib = crate::android::library();
+            let config = Config::load(&lib.root);
+            lib.keep_originals = config.content.keep_originals;
+            self.saved = config.clone();
+            self.config = config;
+            self.home_lib = lib.clone();
+            self.lib = lib;
+            self.launched = None;
+            self.data_dir = self.lib.data_dir();
+            self.touch = crate::touch::TouchPad::open(self.home_lib.root.join("touch.json"));
+            self.reload_motif();
+            if !self.quick {
+                self.lib.tidy();
+                crate::prepare::reload(&self.lib);
+            }
+            self.open_launcher();
+        }
     }
 
     /// Show the launcher (rugen theme, home library).
@@ -1515,6 +1543,10 @@ impl Shell {
             Transition::Launcher => {
                 self.leave_game();
                 self.open_launcher();
+            }
+            Transition::Storage => {
+                crate::android::reopen_choice();
+                self.storage_ask = true;
             }
             Transition::LaunchGame(id) => {
                 if let Some(game) = crate::games::find(&self.home_lib.root, &id) {
@@ -2333,6 +2365,7 @@ impl Shell {
                             sys,
                             &self.lib,
                             self.config.game.ai_level,
+                            self.config.game.roster.eq_ignore_ascii_case("select"),
                         )))
                     }
                 }
@@ -2342,6 +2375,7 @@ impl Shell {
                 sys,
                 &self.lib,
                 self.config.game.ai_level,
+                self.config.game.roster.eq_ignore_ascii_case("select"),
             ))),
             None => Screen::Blank,
         };
@@ -3107,6 +3141,10 @@ impl Shell {
             self.touch.resize(ww, wh);
             self.touch.draw(r, &cam, ww as f32, wh as f32);
         }
+        if self.storage_ask {
+            let (ww, wh) = r.size();
+            crate::android::draw_ask(r, &cam, ww as f32, wh as f32);
+        }
         if self.fade > 0.0 {
             r.rect(
                 [-100_000.0, -100_000.0],
@@ -3439,6 +3477,18 @@ impl Shell {
         let x = t.location.x as f32;
         let y = t.location.y as f32;
         let down = matches!(t.phase, TouchPhase::Started | TouchPhase::Moved);
+        if self.storage_ask {
+            if t.phase == TouchPhase::Started
+                && let Some(g) = self.gpu.as_ref()
+            {
+                let (w, h) = g.renderer.size();
+                if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
+                    self.adopt_android_root();
+                }
+                self.storage_ask = crate::android::needs_choice();
+            }
+            return;
+        }
         if self.touch_overlay() {
             self.touch.set(t.id, x, y, down);
             return;
@@ -3532,6 +3582,11 @@ impl ApplicationHandler for Shell {
             m.init_gpu(&mut gpu.renderer);
         }
         self.gpu = Some(gpu);
+        if let Some(root) = crate::android::retry_pending() {
+            let _ = root;
+            self.adopt_android_root();
+            self.storage_ask = crate::android::needs_choice();
+        }
         if let Some(t) = self.start.take() {
             self.transition(t);
         }
@@ -3623,7 +3678,22 @@ impl ApplicationHandler for Shell {
                 state,
                 button: winit::event::MouseButton::Left,
                 ..
-            } => self.mouse_button(state == ElementState::Pressed),
+            } => {
+                if self.storage_ask {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
+                            self.adopt_android_root();
+                        }
+                        self.storage_ask = crate::android::needs_choice();
+                    }
+                } else {
+                    self.mouse_button(state == ElementState::Pressed);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
@@ -3637,6 +3707,10 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.storage_ask && crate::android::retry_pending().is_some() {
+            self.adopt_android_root();
+            self.storage_ask = crate::android::needs_choice();
+        }
         let now = Instant::now();
         if self.vsync_paced && self.gpu.is_some() {
             // ticks run in the redraw; keep them going when the compositor
