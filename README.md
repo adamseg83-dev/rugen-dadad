@@ -27,6 +27,11 @@ To host several full MUGEN games, put each one in its own folder under
 `games/` (`chars/`, `stages/`, `data/` with `system.def` and `select.def`).
 rugen then opens a launcher; see [docs/games.md](docs/games.md).
 
+Android: `scripts/android-apk.sh` builds an arm64 APK. Copy games into
+the folder the launcher shows. In a fight, EDIT changes touch buttons,
+including a combo such as `D,B,D,B,a` on one button. See
+[docs/android.md](docs/android.md).
+
 ```sh
 rugen                 # the full game
 rugen play kfm        # a quick match against the computer
@@ -48,7 +53,7 @@ rugen play kfm        # a quick match against the computer
   ruin a fight.
 - Data-driven menus with two themes (Shonen Ink and Dojo), keyboard, gamepad
   and mouse.
-- One codebase for Windows, Linux and macOS.
+- One codebase for Windows, Linux, macOS and Android.
 
 ## Roadmap
 

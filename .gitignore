@@ -22,3 +22,12 @@ replays/
 profile.json
 .claude/
 /dist/
+
+# Android build output (the Gradle project itself is committed)
+/android/.gradle/
+/android/local.properties
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/app/src/main/assets/
+/android/build/
+

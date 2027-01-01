@@ -374,11 +374,11 @@ mod tests {
         let w = wav::parse(&back.get(0, 0).unwrap()).unwrap();
         let mid = w.frames() / 2;
         let mut err = 0f32;
-        for k in mid..mid + 200 {
+        for (k, sample) in w.samples.iter().enumerate().skip(mid).take(200) {
             let t = k as f32 / 24000.0;
             let want =
                 ((t as f64 * 440.0 * std::f64::consts::TAU).sin() * 12000.0 / 32768.0) as f32;
-            err = err.max((w.samples[k] - want).abs());
+            err = err.max((sample - want).abs());
         }
         assert!(err < 0.08, "max error {err}");
     }

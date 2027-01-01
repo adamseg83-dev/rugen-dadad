@@ -12,7 +12,7 @@ Put a `games/` folder next to `chars/` and `stages/`:
 |---------|-------------------|
 | Portable zip / tarball / `cargo run` | the game folder (`--root`) |
 | Linux package (`/usr/bin/rugen`) | `~/.local/share/rugen/games` |
-| Later Android | the app's user data dir, same relative layout |
+| Android | `Android/data/dev.rugen.app/files/rugen/games` |
 
 Each game folder looks like a MUGEN install:
 

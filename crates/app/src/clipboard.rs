@@ -1,12 +1,16 @@
 //! The system clipboard for room codes (COPY CODE, Ctrl+V in JOIN BY CODE).
 //! Text only; everything degrades to "not available" (the COPY button
-//! hides) when the platform has no clipboard (headless, no X11 / Wayland).
+//! hides) when the platform has no clipboard (headless, no X11 / Wayland,
+//! Android).
 
+#[cfg(not(target_os = "android"))]
 use std::sync::Mutex;
 
 /// Kept open: on X11 / Wayland the copied text lives as long as its owner.
+#[cfg(not(target_os = "android"))]
 static BOARD: Mutex<Option<Option<arboard::Clipboard>>> = Mutex::new(None);
 
+#[cfg(not(target_os = "android"))]
 fn with<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<T>) -> Option<T> {
     let mut slot = BOARD.lock().ok()?;
     let board = slot.get_or_insert_with(|| match arboard::Clipboard::new() {
@@ -21,15 +25,37 @@ fn with<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<T>) -> Option<T> {
 
 /// Whether there is a clipboard to copy to.
 pub fn available() -> bool {
-    with(|_| Some(())).is_some()
+    #[cfg(target_os = "android")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with(|_| Some(())).is_some()
+    }
 }
 
 /// Put `text` on the clipboard; false when that failed.
 pub fn copy(text: &str) -> bool {
-    with(|b| b.set_text(text.to_string()).ok()).is_some()
+    #[cfg(target_os = "android")]
+    {
+        let _ = text;
+        false
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with(|b| b.set_text(text.to_string()).ok()).is_some()
+    }
 }
 
 /// The clipboard's text, if any.
 pub fn paste() -> Option<String> {
-    with(|b| b.get_text().ok())
+    #[cfg(target_os = "android")]
+    {
+        None
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        with(|b| b.get_text().ok())
+    }
 }

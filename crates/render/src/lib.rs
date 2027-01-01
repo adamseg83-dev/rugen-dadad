@@ -553,7 +553,14 @@ impl Renderer {
     ) -> Result<Self, Error> {
         // `WGPU_BACKEND=gl|vulkan|dx12|metal` picks the backend (old
         // integrated GPUs without a working Vulkan driver, and testing them)
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+        #[allow(unused_mut)]
+        let mut desc = wgpu::InstanceDescriptor::from_env_or_default();
+        // Android: Vulkan first, GLES as fallback (emulators and older GPUs)
+        #[cfg(target_os = "android")]
+        {
+            desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        }
+        let instance = wgpu::Instance::new(&desc);
         let surface = instance.create_surface(target)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {

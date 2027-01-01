@@ -1010,6 +1010,7 @@ title = "GAMES"
 pick_a_game = "PICK A GAME"
 no_games = "NO GAMES FOUND"
 drop_games = "PUT EACH MUGEN GAME IN ITS OWN FOLDER UNDER GAMES/"
+drop_games_at = "PUT GAMES IN {path}"
 n_games = "{n} GAMES"
 game_desc = "{chars} FIGHTERS · {stages} STAGES"
 

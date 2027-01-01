@@ -464,6 +464,10 @@ pub struct Shell {
     rematches_left: u32,
     /// The window title last set (the debug HUD's, set only when it changes).
     last_title: Option<String>,
+    /// On-screen fight controls (Android; optional on desktop).
+    touch: crate::touch::TouchPad,
+    /// Last mouse position, so a desktop click can drive the touch overlay.
+    touch_at: (f32, f32),
     /// The next fight, loaded as the versus screen came up so its sprites
     /// go to the GPU while the screen shows (keyed by the setup it is for).
     warm_fight: Option<(String, Config, Box<Match>)>,
@@ -515,9 +519,10 @@ impl Shell {
     ) -> Self {
         let mut lib = lib;
         lib.keep_originals = config.content.keep_originals;
+        let touch_path = lib.root.join("touch.json");
         let start = if matches!(start, Transition::Title)
             && !quick
-            && !crate::games::discover(&lib.root).is_empty()
+            && (cfg!(target_os = "android") || !crate::games::discover(&lib.root).is_empty())
         {
             Transition::Launcher
         } else {
@@ -625,6 +630,8 @@ impl Shell {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
             last_title: None,
+            touch: crate::touch::TouchPad::open(touch_path),
+            touch_at: (0.0, 0.0),
             warm_fight: None,
         }
     }
@@ -679,6 +686,13 @@ impl Shell {
 
     /// The cursor moved (window pixels); it hovers only once it really moves.
     fn mouse_moved(&mut self, x: f32, y: f32) {
+        self.touch_at = (x, y);
+        if self.touch_overlay() {
+            if self.touch.finger_down(u64::MAX) {
+                self.touch.set(u64::MAX, x, y, true);
+            }
+            return;
+        }
         if self.mouse.moved(x, y, u64::from(self.key_ticks)) {
             self.mouse_to_screen(MouseEvent::Move(x, y));
         }
@@ -692,6 +706,11 @@ impl Shell {
     }
 
     fn mouse_button(&mut self, down: bool) {
+        if self.touch_overlay() {
+            let (x, y) = self.touch_at;
+            self.touch.set(u64::MAX, x, y, down);
+            return;
+        }
         if down {
             self.mouse_wake();
         }
@@ -812,6 +831,22 @@ impl Shell {
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Poll);
         event_loop.run_app(&mut self)?;
+        Ok(())
+    }
+
+    /// Android: the event loop must own the activity's `AndroidApp`.
+    #[cfg(target_os = "android")]
+    pub fn run_android(
+        &mut self,
+        app: winit::platform::android::activity::AndroidApp,
+    ) -> anyhow::Result<()> {
+        use winit::event_loop::EventLoop;
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let mut builder = EventLoop::builder();
+        builder.with_android_app(app);
+        let event_loop = builder.build()?;
+        event_loop.set_control_flow(ControlFlow::Poll);
+        event_loop.run_app(self)?;
         Ok(())
     }
 
@@ -2513,7 +2548,21 @@ impl Shell {
         if self.mouse.tick(u64::from(t)) {
             self.mouse_to_screen(MouseEvent::Left);
         }
-        let raw = self.input.raw();
+        let mut raw = self.input.raw();
+        if self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none() {
+            let facing = match &self.screen {
+                Screen::Match(m) => m.world.players.first().map(|p| p.facing).unwrap_or(1.0),
+                _ => 1.0,
+            };
+            self.touch.set_facing(facing);
+            self.touch.tick();
+            if !self.touch.editing() {
+                raw[0] |= self.touch.buttons().bits();
+                if self.touch.start_held() {
+                    raw[0] |= crate::input::START_BIT;
+                }
+            }
+        }
         let mut now = raw.map(Buttons::from_bits);
         // START: pause / menus, never a fighter input (see `input::START_BIT`)
         let mut start_now = raw.map(|b| b & crate::input::START_BIT != 0);
@@ -3053,6 +3102,11 @@ impl Shell {
             gpu.window.set_title(&t);
             self.last_title = Some(t);
         }
+        if self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none() {
+            let (ww, wh) = r.size();
+            self.touch.resize(ww, wh);
+            self.touch.draw(r, &cam, ww as f32, wh as f32);
+        }
         if self.fade > 0.0 {
             r.rect(
                 [-100_000.0, -100_000.0],
@@ -3374,6 +3428,34 @@ impl Shell {
     }
 }
 
+impl Shell {
+    fn touch_overlay(&self) -> bool {
+        self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none()
+    }
+
+    /// Finger down / move / up: menus act like a mouse, fights use the overlay.
+    fn touch_event(&mut self, t: winit::event::Touch) {
+        use winit::event::TouchPhase;
+        let x = t.location.x as f32;
+        let y = t.location.y as f32;
+        let down = matches!(t.phase, TouchPhase::Started | TouchPhase::Moved);
+        if self.touch_overlay() {
+            self.touch.set(t.id, x, y, down);
+            return;
+        }
+        if matches!(t.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
+            self.touch.set(t.id, x, y, false);
+            self.mouse_moved(x, y);
+            self.mouse_button(false);
+            return;
+        }
+        self.mouse_moved(x, y);
+        if t.phase == TouchPhase::Started {
+            self.mouse_button(true);
+        }
+    }
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         self.save_replay();
@@ -3391,6 +3473,12 @@ impl Drop for Shell {
 }
 
 impl ApplicationHandler for Shell {
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Android destroys the native window; drop the surface with it.
+        self.gpu = None;
+        self.touch.clear();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() {
             return;
@@ -3471,6 +3559,7 @@ impl ApplicationHandler for Shell {
             }
             WindowEvent::Resized(s) => {
                 let (w, h) = self.harness.window.unwrap_or((s.width, s.height));
+                self.touch.resize(w, h);
                 if let Some(g) = &mut self.gpu {
                     g.renderer.resize(w, h);
                     crate::machine::set_display(w, h);
@@ -3521,7 +3610,8 @@ impl ApplicationHandler for Shell {
             WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
-                if self.harness.script.is_some() || !self.config.input.mouse => {}
+                if self.harness.script.is_some()
+                    || (!self.config.input.mouse && !self.touch_overlay()) => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_moved(position.x as f32, position.y as f32);
             }
@@ -3541,6 +3631,7 @@ impl ApplicationHandler for Shell {
                 };
                 self.mouse_wheel(lines);
             }
+            WindowEvent::Touch(t) => self.touch_event(t),
             _ => {}
         }
     }

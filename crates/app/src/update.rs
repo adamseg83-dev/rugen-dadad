@@ -48,24 +48,33 @@ pub fn get() -> Option<Arc<Updater>> {
 /// unless turned off, ask for the latest release (at most every six
 /// hours) in the background.
 pub fn launch(lib: &Library, config: &Config, args: &[String]) {
-    let up = init(lib);
-    if let Ok(mut a) = ARGS.lock() {
-        *a = args.to_vec();
-    }
-    if let Install::Portable(dir) = up.install() {
-        for p in rugen_update::cleanup_old(dir) {
-            log::info!("update: removed {}", p.display());
-        }
-    }
-    // harness runs (screenshots, CI) never call GitHub unless pointed at a server
-    let harness = args.iter().any(|a| a == "--shot" || a == "--frames")
-        && std::env::var_os("RUGEN_UPDATE_URL").is_none();
-    if !config.update.check || harness || args.iter().any(|a| a == "--no-update-check") {
-        log::info!("update: launch check off");
+    #[cfg(target_os = "android")]
+    {
+        let _ = (lib, config, args);
+        log::info!("update: off on Android");
         return;
     }
-    if up.check(false) {
-        log::info!("update: checking {}", up.url());
+    #[cfg(not(target_os = "android"))]
+    {
+        let up = init(lib);
+        if let Ok(mut a) = ARGS.lock() {
+            *a = args.to_vec();
+        }
+        if let Install::Portable(dir) = up.install() {
+            for p in rugen_update::cleanup_old(dir) {
+                log::info!("update: removed {}", p.display());
+            }
+        }
+        // harness runs (screenshots, CI) never call GitHub unless pointed at a server
+        let harness = args.iter().any(|a| a == "--shot" || a == "--frames")
+            && std::env::var_os("RUGEN_UPDATE_URL").is_none();
+        if !config.update.check || harness || args.iter().any(|a| a == "--no-update-check") {
+            log::info!("update: launch check off");
+            return;
+        }
+        if up.check(false) {
+            log::info!("update: checking {}", up.url());
+        }
     }
 }
 

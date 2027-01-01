@@ -106,6 +106,14 @@ impl LauncherScreen {
     }
 }
 
+fn drop_hint() -> String {
+    if let Some(root) = crate::android::content_root() {
+        tf("launcher.drop_games_at", &[("path", &root.display())])
+    } else {
+        t("launcher.drop_games").to_string()
+    }
+}
+
 /// JSON rows for `ui/launcher.toml`.
 pub fn rows(games: &[Game]) -> Vec<serde_json::Value> {
     let mut out: Vec<serde_json::Value> = games
@@ -126,7 +134,7 @@ pub fn rows(games: &[Game]) -> Vec<serde_json::Value> {
         out.push(serde_json::json!({
             "id": "",
             "title": t("launcher.no_games"),
-            "desc": t("launcher.drop_games"),
+            "desc": drop_hint(),
             "action": "",
         }));
     }
