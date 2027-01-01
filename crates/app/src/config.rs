@@ -98,6 +98,9 @@ pub struct GameCfg {
     /// the room's.
     #[serde(skip)]
     pub match_wins: Option<u8>,
+    /// `auto` lists every fighter and stage, using `select.def` only for
+    /// order. `select` shows only the names `select.def` lists.
+    pub roster: String,
 }
 
 /// The LIFE setting's default (and the life of quick match and ranked).
@@ -124,6 +127,7 @@ impl Default for GameCfg {
             fighter_size: rugen_sim::scale::FighterSize::Normal,
             life: LIFE_DEFAULT,
             match_wins: None,
+            roster: "auto".into(),
         }
     }
 }

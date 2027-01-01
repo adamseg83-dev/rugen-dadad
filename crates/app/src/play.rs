@@ -3316,8 +3316,8 @@ impl Match {
             }
             // VS MODE against the computer: CPU under that side's bars
             if self.setup.mode == Some(crate::game::Mode::Versus) && !arena {
-                for side in 0..2 {
-                    if self.setup.ai[side] > 0 {
+                for (side, ai) in self.setup.ai.iter().enumerate() {
+                    if *ai > 0 {
                         lb.draw_side_tag(
                             r,
                             &lb_hud,

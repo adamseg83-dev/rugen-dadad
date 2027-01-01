@@ -1012,8 +1012,7 @@ impl Training {
         let px = k;
         let line = 7.0 * k;
         let pad = 3.0 * k;
-        for side in 0..2 {
-            let m = &self.meters[side];
+        for (side, m) in self.meters.iter().enumerate() {
             let (title, lines) = match &m.last {
                 Some(fd) => (
                     tf(

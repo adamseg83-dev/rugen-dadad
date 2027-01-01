@@ -14,7 +14,9 @@
 //! The text each platform writes comes from a pure function so it can be
 //! tested; only the thin `register` wrappers touch the system.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "linux", test))]
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use rugen_proto::room_code;
@@ -25,6 +27,7 @@ use crate::lang::t;
 pub const SCHEME: &str = "rugen";
 
 /// Name of the user-level desktop entry Linux registers.
+#[cfg(any(target_os = "linux", test))]
 pub const DESKTOP_FILE: &str = "rugen-url.desktop";
 
 /// What a link asks for.
@@ -74,6 +77,7 @@ pub fn parse(url: &str) -> Result<Link, String> {
 /// A path as the `Exec=` key of a desktop entry wants it: quoted when it
 /// holds anything outside plain path characters, with the entry's own
 /// escapes inside the quotes.
+#[cfg(any(target_os = "linux", test))]
 fn exec_quote(exe: &Path) -> String {
     let s = exe.to_string_lossy();
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+');
@@ -93,6 +97,7 @@ fn exec_quote(exe: &Path) -> String {
 
 /// The desktop entry that routes `rugen://` links to `exe` (hidden from the
 /// application menus: the packaged `rugen.desktop` is the visible one).
+#[cfg(any(target_os = "linux", test))]
 pub fn desktop_entry(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\

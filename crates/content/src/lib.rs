@@ -362,6 +362,17 @@ impl Library {
     pub fn bind_cache(&self) {
         vfs::set_cache_dir(&self.cache_dir());
     }
+
+    /// Library rooted at `root`, with bundled assets (motif, data) in `assets`.
+    pub fn open_at(root: PathBuf, assets: PathBuf) -> Self {
+        let lib = Self {
+            root,
+            assets,
+            keep_originals: true,
+        };
+        lib.bind_cache();
+        lib
+    }
     /// `data/` next to the content (a player's own MUGEN data), else the
     /// one the release ships with the assets (`/usr/share/rugen/data` for a
     /// system package), falling back to the MUGEN 1.1b1 reference tree

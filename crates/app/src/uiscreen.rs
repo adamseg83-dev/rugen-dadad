@@ -1627,7 +1627,7 @@ impl UiScreen {
                 "version": env!("CARGO_PKG_VERSION"),
             }),
             UiKind::Launcher => {
-                let games = crate::games::discover(
+                let games = crate::games::discover_listed(
                     &self
                         .lib
                         .as_ref()
@@ -2314,6 +2314,7 @@ impl UiScreen {
             "challenge" => Some(Transition::Challenge),
             "practice" => Some(Transition::Practice),
             "launch" => Some(Transition::LaunchGame(arg.to_string())),
+            "storage" => Some(Transition::Storage),
             "back" | "title" if matches!(self.kind, UiKind::Options) => {
                 self.guard(Transition::Title, sys)
             }

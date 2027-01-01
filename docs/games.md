@@ -12,7 +12,7 @@ Put a `games/` folder next to `chars/` and `stages/`:
 |---------|-------------------|
 | Portable zip / tarball / `cargo run` | the game folder (`--root`) |
 | Linux package (`/usr/bin/rugen`) | `~/.local/share/rugen/games` |
-| Later Android | the app's user data dir, same relative layout |
+| Android | the folder chosen on first launch: `/storage/emulated/0/rugen/games` or `/storage/<card-id>/rugen/games` |
 
 Each game folder looks like a MUGEN install:
 
@@ -52,13 +52,20 @@ builds the select grid from `[Characters]`:
 - A listed name that is not in `chars/` stays as an empty cell so the
   rest of the grid does not shift.
 
-**Characters in `chars/` that `select.def` never names are left off the
-classic grid**, matching MUGEN 1.1 and Ikemen GO. They remain on disk
-and can still be started with `rugen play`. rugen's own Ink / Dojo
-select (no classic `select.def`) still lists every fighter in `chars/`.
+By default (`[game] roster = "auto"`) every fighter in `chars/` is
+listed. Names in `select.def` keep that file's order; any other fighter
+is added after them. `hidden = 1` still drops a slot.
 
-`[ExtraStages]` is the stage list when present; character-assigned
-stages are added when `includestage` is not 0.
+`roster = "select"` restores the classic rule: a name `select.def`
+never lists stays off the grid, matching MUGEN 1.1 and Ikemen GO.
+OPTIONS › GAMEPLAY › ROSTER switches the two modes.
+
+rugen's own Ink / Dojo select lists every fighter in `chars/`.
+
+`[ExtraStages]` sets the stage order when present. In auto mode every
+other stage is added after that list. Character-assigned stages are
+added when `includestage` is not 0. In `select` mode only ExtraStages
+and character-assigned stages are shown, unless that list is empty.
 
 ## Scrolling
 
@@ -73,5 +80,6 @@ that already fits does not scroll.
 - Discover games by reading the directory, case-insensitively for ids.
 - The launcher UI is the same TOML screens as desktop (`ui/launcher.toml`).
 - Content conversion (`cache/`, `.rgc`) already goes through the vfs.
-- Gamepad / touch mapping is out of scope for this phase; the launcher
-  uses the same menu actions as the title screen.
+- The first launch asks for internal storage or the SD card. Put games
+  in `games/` inside the folder the app creates. See [android.md](android.md).
+- The launcher lists every valid game folder. There is no cap.

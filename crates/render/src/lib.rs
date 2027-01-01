@@ -538,7 +538,7 @@ pub struct FrameTiming {
 
 impl Renderer {
     pub async fn new(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
     ) -> Result<Self, Error> {
@@ -546,14 +546,57 @@ impl Renderer {
     }
 
     pub async fn with_presentation(
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         width: u32,
         height: u32,
         presentation: Presentation,
     ) -> Result<Self, Error> {
+        // Android: Mali Vulkan drivers can fail or abort the process, and a
+        // native abort cannot fall back afterwards. Open GLES first, and use
+        // Vulkan only when GLES cannot start. `WGPU_BACKEND` still wins.
+        #[cfg(target_os = "android")]
+        {
+            if std::env::var_os("WGPU_BACKEND").is_none() {
+                match Self::open(
+                    target.clone(),
+                    width,
+                    height,
+                    presentation,
+                    Some(wgpu::Backends::GL),
+                )
+                .await
+                {
+                    Ok(r) => return Ok(r),
+                    Err(e) => log::warn!("render: GLES failed ({e}); trying Vulkan"),
+                }
+                return Self::open(
+                    target,
+                    width,
+                    height,
+                    presentation,
+                    Some(wgpu::Backends::VULKAN),
+                )
+                .await;
+            }
+        }
+        Self::open(target, width, height, presentation, None).await
+    }
+
+    async fn open(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+        presentation: Presentation,
+        backends: Option<wgpu::Backends>,
+    ) -> Result<Self, Error> {
         // `WGPU_BACKEND=gl|vulkan|dx12|metal` picks the backend (old
         // integrated GPUs without a working Vulkan driver, and testing them)
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+        #[allow(unused_mut)]
+        let mut desc = wgpu::InstanceDescriptor::from_env_or_default();
+        if let Some(backends) = backends {
+            desc.backends = backends;
+        }
+        let instance = wgpu::Instance::new(&desc);
         let surface = instance.create_surface(target)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {

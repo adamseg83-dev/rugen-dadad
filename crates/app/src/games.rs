@@ -55,9 +55,29 @@ pub fn discover(root: &Path) -> Vec<Game> {
     out
 }
 
+/// Games under the chosen root, plus `Download/rugen` and `Documents/rugen`
+/// on Android when those folders are readable.
+pub fn discover_listed(root: &Path) -> Vec<Game> {
+    let mut out = discover(root);
+    for extra in crate::android::extra_library_roots() {
+        for game in discover(&extra) {
+            if !out.iter().any(|g| g.id.eq_ignore_ascii_case(&game.id)) {
+                out.push(game);
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+    });
+    out
+}
+
 /// Find a game by folder name (case-insensitive).
 pub fn find(root: &Path, id: &str) -> Option<Game> {
-    discover(root)
+    discover_listed(root)
         .into_iter()
         .find(|g| g.id.eq_ignore_ascii_case(id))
 }
@@ -147,6 +167,17 @@ mod tests {
         assert_eq!(found[1].name, "Street Fighter Mugen");
         assert!(find(&root, "SF").is_some());
         assert!(discover(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovers_as_many_games_as_are_installed() {
+        let root = std::env::temp_dir().join(format!("rugen-many-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for i in 0..24 {
+            write_game(&root, &format!("game{i:02}"), &format!("Game {i:02}"));
+        }
+        assert_eq!(discover(&root).len(), 24);
         let _ = std::fs::remove_dir_all(&root);
     }
 

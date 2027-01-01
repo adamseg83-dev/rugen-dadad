@@ -313,38 +313,6 @@ impl InputBuffer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn press_release_counters() {
-        let mut ib = InputBuffer::default();
-        ib.update(
-            false, false, false, true, false, false, false, false, false, false, false,
-        );
-        assert_eq!(ib.state(Key::F, false, false), 1);
-        ib.update(
-            false, false, false, true, false, false, false, false, false, false, false,
-        );
-        assert_eq!(ib.state(Key::F, false, false), 2);
-        ib.update(
-            false, false, false, false, false, false, false, false, false, false, false,
-        );
-        assert_eq!(ib.state(Key::F, true, false), 1, "just released");
-        assert_eq!(ib.state(Key::N, false, false), 1);
-        // DF: both held, no conflict
-        ib.update(
-            false, true, false, true, false, false, false, false, false, false, false,
-        );
-        assert_eq!(ib.state(Key::DF, false, false), 1);
-        assert!(
-            ib.state(Key::D, false, false) < 0,
-            "plain D is false while F is held"
-        );
-        assert_eq!(ib.state(Key::D, false, true), 1, "$D ignores the conflict");
-    }
-}
-
 /// MUGEN-style AI "button jamming" (ported from Ikemen `AiInput`): directions
 /// and buttons are held for random spans, more often at higher levels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,5 +381,37 @@ impl AiInput {
             s: self.st != 0,
             t: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn press_release_counters() {
+        let mut ib = InputBuffer::default();
+        ib.update(
+            false, false, false, true, false, false, false, false, false, false, false,
+        );
+        assert_eq!(ib.state(Key::F, false, false), 1);
+        ib.update(
+            false, false, false, true, false, false, false, false, false, false, false,
+        );
+        assert_eq!(ib.state(Key::F, false, false), 2);
+        ib.update(
+            false, false, false, false, false, false, false, false, false, false, false,
+        );
+        assert_eq!(ib.state(Key::F, true, false), 1, "just released");
+        assert_eq!(ib.state(Key::N, false, false), 1);
+        // DF: both held, no conflict
+        ib.update(
+            false, true, false, true, false, false, false, false, false, false, false,
+        );
+        assert_eq!(ib.state(Key::DF, false, false), 1);
+        assert!(
+            ib.state(Key::D, false, false) < 0,
+            "plain D is false while F is held"
+        );
+        assert_eq!(ib.state(Key::D, false, true), 1, "$D ignores the conflict");
     }
 }

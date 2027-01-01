@@ -6,10 +6,12 @@
 //! `hidden`, `music`, `includestage`). `randomselect` is the random slot;
 //! a blank name or a lone comma is an empty slot.
 //!
-//! Characters that sit in `chars/` but are not listed here stay off the
-//! classic grid (MUGEN 1.1 / Ikemen GO). A listed name that is missing
-//! from `chars/` keeps its slot as an empty cell so the rest of the
-//! layout does not shift. `[ExtraStages]` is the VS / watch stage list.
+//! With `[game] roster = "auto"` (the default) a name that sits in
+//! `chars/` and is not listed here is added after the listed order.
+//! `roster = "select"` keeps the classic rule: an unlisted name stays
+//! off the grid. A listed name that is missing from `chars/` keeps its
+//! slot as an empty cell so the rest of the layout does not shift.
+//! `[ExtraStages]` is the VS / watch stage list.
 
 use std::path::{Path, PathBuf};
 
@@ -149,15 +151,40 @@ pub fn names_match(want: &str, id: &str) -> bool {
 /// an empty slot. Characters in `available` that `select.def` never names
 /// are left out.
 pub fn layout(def: &SelectDef, available: &[String]) -> Vec<Cell> {
+    layout_roster(def, available, false)
+}
+
+/// Same as [`layout`], then every fighter in `available` that `select.def`
+/// never names. `select.def` still decides the order of the names it lists.
+pub fn layout_auto(def: &SelectDef, available: &[String]) -> Vec<Cell> {
+    layout_roster(def, available, true)
+}
+
+fn layout_roster(def: &SelectDef, available: &[String], append_rest: bool) -> Vec<Cell> {
     let mut out = Vec::new();
+    let mut used = vec![false; available.len()];
     for slot in &def.slots {
         match slot {
             Slot::Random => out.push(Cell::Random),
             Slot::Empty => out.push(Cell::Empty),
-            Slot::Char(c) if c.hidden => {}
+            Slot::Char(c) if c.hidden => {
+                if let Some(i) = available.iter().position(|id| names_match(&c.name, id)) {
+                    used[i] = true;
+                }
+            }
             Slot::Char(c) => {
                 let hit = available.iter().position(|id| names_match(&c.name, id));
+                if let Some(i) = hit {
+                    used[i] = true;
+                }
                 out.push(hit.map_or(Cell::Empty, Cell::Char));
+            }
+        }
+    }
+    if append_rest {
+        for (i, taken) in used.iter().enumerate() {
+            if !taken {
+                out.push(Cell::Char(i));
             }
         }
     }
@@ -311,6 +338,9 @@ stages\\extra.def
                 Cell::Char(1), // kfm/alt-kfm.def matches kfm
             ]
         );
+        let auto = layout_auto(&d, &available);
+        assert_eq!(auto.last(), Some(&Cell::Char(2)), "extra is appended");
+        assert!(!auto.contains(&Cell::Char(3)), "hidden stays hidden");
         assert_eq!(stage_for(&d, "kfm").as_deref(), Some("stages/kfm.def"));
         assert_eq!(
             stage_for(&d, "kfm720").as_deref(),

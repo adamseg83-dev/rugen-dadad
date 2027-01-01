@@ -14,6 +14,19 @@ Only Linux needs anything beyond the Rust toolchain (gamepad + audio backends).
 | Windows | nothing |
 | macOS | nothing |
 
+## Android
+
+An arm64 debug APK:
+
+```sh
+scripts/android-apk.sh
+```
+
+That needs JDK 17+, Android SDK platform 34, the NDK, and `cargo-ndk`.
+The script writes `android/app/build/outputs/apk/debug/app-debug.apk`.
+Game files, the touch editor, and the device folder are in
+[docs/android.md](docs/android.md).
+
 ## Reference content
 
 `reference/fetch.sh` downloads MUGEN 1.1b1, the official docs, Ikemen GO source and its v1.0.0 content pack. Needed for the test fixtures and the frame-diff harness, not for building.

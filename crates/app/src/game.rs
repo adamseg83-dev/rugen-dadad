@@ -171,6 +171,8 @@ pub enum Transition {
     Launcher,
     /// Open the game folder `games/<id>`.
     LaunchGame(String),
+    /// Android: ask again where game files are stored.
+    Storage,
 }
 
 /// What the result screen shows after a match.
@@ -464,9 +466,17 @@ pub struct Shell {
     rematches_left: u32,
     /// The window title last set (the debug HUD's, set only when it changes).
     last_title: Option<String>,
+    /// On-screen fight controls (Android; optional on desktop).
+    touch: crate::touch::TouchPad,
+    /// Last mouse position, so a desktop click can drive the touch overlay.
+    touch_at: (f32, f32),
     /// The next fight, loaded as the versus screen came up so its sprites
     /// go to the GPU while the screen shows (keyed by the setup it is for).
     warm_fight: Option<(String, Config, Box<Match>)>,
+    /// Android first launch: ask internal storage or SD card.
+    storage_ask: bool,
+    /// Startup failure shown on screen instead of closing the activity.
+    fatal: Option<String>,
 }
 
 /// What a fight loaded ahead on the versus screen is good for: this setup
@@ -515,9 +525,10 @@ impl Shell {
     ) -> Self {
         let mut lib = lib;
         lib.keep_originals = config.content.keep_originals;
+        let touch_path = lib.root.join("touch.json");
         let start = if matches!(start, Transition::Title)
             && !quick
-            && !crate::games::discover(&lib.root).is_empty()
+            && (cfg!(target_os = "android") || !crate::games::discover(&lib.root).is_empty())
         {
             Transition::Launcher
         } else {
@@ -540,17 +551,27 @@ impl Shell {
             Ok(s) => Some(s),
             Err(e) => {
                 log::warn!("system.def not loaded: {e:#}");
+                crate::android::note(&format!(
+                    "system.def not loaded from motif {} data {}: {e:#}",
+                    motif_dir.display(),
+                    data_dir.display()
+                ));
                 None
             }
         };
-        let audio = match Audio::new() {
-            Ok(mut a) => {
+        let audio = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(Audio::new)) {
+            Ok(Ok(mut a)) => {
                 a.set_master_volume(config.audio.master);
                 a.set_music_volume(config.audio.music);
                 Some(a)
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 log::warn!("audio disabled: {e}");
+                None
+            }
+            Err(_) => {
+                log::warn!("audio disabled: the audio backend panicked");
+                crate::android::note("audio backend panicked; continuing without sound");
                 None
             }
         };
@@ -625,7 +646,11 @@ impl Shell {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
             last_title: None,
+            touch: crate::touch::TouchPad::open(touch_path),
+            touch_at: (0.0, 0.0),
             warm_fight: None,
+            storage_ask: crate::android::needs_choice(),
+            fatal: None,
         }
     }
 
@@ -679,6 +704,13 @@ impl Shell {
 
     /// The cursor moved (window pixels); it hovers only once it really moves.
     fn mouse_moved(&mut self, x: f32, y: f32) {
+        self.touch_at = (x, y);
+        if self.touch_overlay() {
+            if self.touch.finger_down(u64::MAX) {
+                self.touch.set(u64::MAX, x, y, true);
+            }
+            return;
+        }
         if self.mouse.moved(x, y, u64::from(self.key_ticks)) {
             self.mouse_to_screen(MouseEvent::Move(x, y));
         }
@@ -692,6 +724,11 @@ impl Shell {
     }
 
     fn mouse_button(&mut self, down: bool) {
+        if self.touch_overlay() {
+            let (x, y) = self.touch_at;
+            self.touch.set(u64::MAX, x, y, down);
+            return;
+        }
         if down {
             self.mouse_wake();
         }
@@ -812,6 +849,22 @@ impl Shell {
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Poll);
         event_loop.run_app(&mut self)?;
+        Ok(())
+    }
+
+    /// Android: the event loop must own the activity's `AndroidApp`.
+    #[cfg(target_os = "android")]
+    pub fn run_android(
+        &mut self,
+        app: winit::platform::android::activity::AndroidApp,
+    ) -> anyhow::Result<()> {
+        use winit::event_loop::EventLoop;
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let mut builder = EventLoop::builder();
+        builder.with_android_app(app);
+        let event_loop = builder.build()?;
+        event_loop.set_control_flow(ControlFlow::Poll);
+        event_loop.run_app(self)?;
         Ok(())
     }
 
@@ -1002,18 +1055,48 @@ impl Shell {
         };
         match SystemData::load(&self.motif_dir, &self.data_dir) {
             Ok(s) => self.system = Some(s),
-            Err(e) => log::warn!("system.def not loaded: {e:#}"),
+            Err(e) => {
+                log::warn!("system.def not loaded: {e:#}");
+                crate::android::note(&format!(
+                    "system.def not loaded from motif {} data {}: {e:#}",
+                    self.motif_dir.display(),
+                    self.data_dir.display()
+                ));
+            }
         }
         self.theme_watch = crate::themes::is_user(&self.motif_dir)
             .then(|| crate::themes::Watch::new(&self.motif_dir));
         log::info!("ui theme: {}", self.motif_dir.display());
     }
 
+    /// Point the shell at the folder the player just chose.
+    fn adopt_android_root(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            let mut lib = crate::android::library();
+            let config = Config::load(&lib.root);
+            lib.keep_originals = config.content.keep_originals;
+            self.saved = config.clone();
+            self.config = config;
+            self.home_lib = lib.clone();
+            self.lib = lib;
+            self.launched = None;
+            self.data_dir = self.lib.data_dir();
+            self.touch = crate::touch::TouchPad::open(self.home_lib.root.join("touch.json"));
+            self.reload_motif();
+            if !self.quick {
+                self.lib.tidy();
+                crate::prepare::reload(&self.lib);
+            }
+            self.open_launcher();
+        }
+    }
+
     /// Show the launcher (rugen theme, home library).
     fn open_launcher(&mut self) {
         self.booted = true;
         self.play_system_music("title");
-        let games = crate::games::discover(&self.home_lib.root);
+        let games = crate::games::discover_listed(&self.home_lib.root);
         self.screen = match self.system.as_ref() {
             Some(sys) if UiScreen::available(&self.motif_dir, UiKind::Launcher) => {
                 match UiScreen::load(
@@ -1034,7 +1117,17 @@ impl Shell {
             Some(_) => Screen::Launcher(Box::new(LauncherScreen::new(games))),
             None => {
                 log::error!("no system.def: cannot show the launcher");
-                self.quit = true;
+                let msg = format!(
+                    "screenpack missing. motif {} data {}",
+                    self.motif_dir.display(),
+                    self.data_dir.display()
+                );
+                crate::android::note(&msg);
+                if cfg!(target_os = "android") {
+                    self.fatal = Some(msg);
+                } else {
+                    self.quit = true;
+                }
                 Screen::Blank
             }
         };
@@ -1480,6 +1573,10 @@ impl Shell {
             Transition::Launcher => {
                 self.leave_game();
                 self.open_launcher();
+            }
+            Transition::Storage => {
+                crate::android::reopen_choice();
+                self.storage_ask = true;
             }
             Transition::LaunchGame(id) => {
                 if let Some(game) = crate::games::find(&self.home_lib.root, &id) {
@@ -2298,6 +2395,7 @@ impl Shell {
                             sys,
                             &self.lib,
                             self.config.game.ai_level,
+                            self.config.game.roster.eq_ignore_ascii_case("select"),
                         )))
                     }
                 }
@@ -2307,6 +2405,7 @@ impl Shell {
                 sys,
                 &self.lib,
                 self.config.game.ai_level,
+                self.config.game.roster.eq_ignore_ascii_case("select"),
             ))),
             None => Screen::Blank,
         };
@@ -2513,7 +2612,21 @@ impl Shell {
         if self.mouse.tick(u64::from(t)) {
             self.mouse_to_screen(MouseEvent::Left);
         }
-        let raw = self.input.raw();
+        let mut raw = self.input.raw();
+        if self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none() {
+            let facing = match &self.screen {
+                Screen::Match(m) => m.world.players.first().map(|p| p.facing).unwrap_or(1.0),
+                _ => 1.0,
+            };
+            self.touch.set_facing(facing);
+            self.touch.tick();
+            if !self.touch.editing() {
+                raw[0] |= self.touch.buttons().bits();
+                if self.touch.start_held() {
+                    raw[0] |= crate::input::START_BIT;
+                }
+            }
+        }
         let mut now = raw.map(Buttons::from_bits);
         // START: pause / menus, never a fighter input (see `input::START_BIT`)
         let mut start_now = raw.map(|b| b & crate::input::START_BIT != 0);
@@ -3053,6 +3166,19 @@ impl Shell {
             gpu.window.set_title(&t);
             self.last_title = Some(t);
         }
+        if self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none() {
+            let (ww, wh) = r.size();
+            self.touch.resize(ww, wh);
+            self.touch.draw(r, &cam, ww as f32, wh as f32);
+        }
+        if self.fatal.is_none() && self.storage_ask {
+            let (ww, wh) = r.size();
+            crate::android::draw_ask(r, &cam, ww as f32, wh as f32);
+        }
+        if let Some(msg) = self.fatal.as_deref() {
+            let (ww, wh) = r.size();
+            crate::android::draw_fatal(r, &cam, ww as f32, wh as f32, msg);
+        }
         if self.fade > 0.0 {
             r.rect(
                 [-100_000.0, -100_000.0],
@@ -3374,6 +3500,55 @@ impl Shell {
     }
 }
 
+impl Shell {
+    fn touch_overlay(&self) -> bool {
+        self.touch.enabled && matches!(self.screen, Screen::Match(_)) && self.pause.is_none()
+    }
+
+    /// Finger down / move / up: menus act like a mouse, fights use the overlay.
+    fn touch_event(&mut self, t: winit::event::Touch) {
+        use winit::event::TouchPhase;
+        let x = t.location.x as f32;
+        let y = t.location.y as f32;
+        let down = matches!(t.phase, TouchPhase::Started | TouchPhase::Moved);
+        if self.fatal.is_some() {
+            if t.phase == TouchPhase::Started
+                && let Some(g) = self.gpu.as_ref()
+            {
+                let (w, h) = g.renderer.size();
+                crate::android::tap_fatal(x, y, w as f32, h as f32);
+            }
+            return;
+        }
+        if self.storage_ask {
+            if t.phase == TouchPhase::Started
+                && let Some(g) = self.gpu.as_ref()
+            {
+                let (w, h) = g.renderer.size();
+                if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
+                    self.adopt_android_root();
+                }
+                self.storage_ask = crate::android::needs_choice();
+            }
+            return;
+        }
+        if self.touch_overlay() {
+            self.touch.set(t.id, x, y, down);
+            return;
+        }
+        if matches!(t.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
+            self.touch.set(t.id, x, y, false);
+            self.mouse_moved(x, y);
+            self.mouse_button(false);
+            return;
+        }
+        self.mouse_moved(x, y);
+        if t.phase == TouchPhase::Started {
+            self.mouse_button(true);
+        }
+    }
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         self.save_replay();
@@ -3391,6 +3566,12 @@ impl Drop for Shell {
 }
 
 impl ApplicationHandler for Shell {
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Android destroys the native window; drop the surface with it.
+        self.gpu = None;
+        self.touch.clear();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() {
             return;
@@ -3410,6 +3591,13 @@ impl ApplicationHandler for Shell {
                 Err(msg) => {
                     log::error!("{msg}");
                     eprintln!("{msg}");
+                    crate::android::note(&msg);
+                    if cfg!(target_os = "android") {
+                        // Stay open and try again on the next resume. Closing
+                        // here looks like a crash and leaves no screen.
+                        self.fatal = Some(msg);
+                        return;
+                    }
                     self.quit = true;
                     event_loop.exit();
                     return;
@@ -3444,6 +3632,17 @@ impl ApplicationHandler for Shell {
             m.init_gpu(&mut gpu.renderer);
         }
         self.gpu = Some(gpu);
+        if self
+            .fatal
+            .as_deref()
+            .is_some_and(|m| m.contains("graphics device"))
+        {
+            self.fatal = None;
+        }
+        if crate::android::retry_pending().is_some() {
+            self.adopt_android_root();
+            self.storage_ask = crate::android::needs_choice();
+        }
         if let Some(t) = self.start.take() {
             self.transition(t);
         }
@@ -3471,6 +3670,7 @@ impl ApplicationHandler for Shell {
             }
             WindowEvent::Resized(s) => {
                 let (w, h) = self.harness.window.unwrap_or((s.width, s.height));
+                self.touch.resize(w, h);
                 if let Some(g) = &mut self.gpu {
                     g.renderer.resize(w, h);
                     crate::machine::set_display(w, h);
@@ -3521,7 +3721,8 @@ impl ApplicationHandler for Shell {
             WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::MouseWheel { .. }
-                if self.harness.script.is_some() || !self.config.input.mouse => {}
+                if self.harness.script.is_some()
+                    || (!self.config.input.mouse && !self.touch_overlay()) => {}
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_moved(position.x as f32, position.y as f32);
             }
@@ -3533,7 +3734,30 @@ impl ApplicationHandler for Shell {
                 state,
                 button: winit::event::MouseButton::Left,
                 ..
-            } => self.mouse_button(state == ElementState::Pressed),
+            } => {
+                if self.fatal.is_some() {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        crate::android::tap_fatal(x, y, w as f32, h as f32);
+                    }
+                } else if self.storage_ask {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
+                            self.adopt_android_root();
+                        }
+                        self.storage_ask = crate::android::needs_choice();
+                    }
+                } else {
+                    self.mouse_button(state == ElementState::Pressed);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
@@ -3541,6 +3765,7 @@ impl ApplicationHandler for Shell {
                 };
                 self.mouse_wheel(lines);
             }
+            WindowEvent::Touch(t) => self.touch_event(t),
             _ => {}
         }
     }

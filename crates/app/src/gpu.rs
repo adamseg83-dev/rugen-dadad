@@ -24,12 +24,12 @@ impl Gpu {
             .with_window_icon(window_icon())
             .with_inner_size(winit::dpi::LogicalSize::new(size.0 as f64, size.1 as f64));
         // app id / WM class matching packaging/rugen.desktop, so desktops show the icon
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
         {
             use winit::platform::wayland::WindowAttributesExtWayland;
             attrs = attrs.with_name("rugen", "rugen");
         }
-        if fullscreen {
+        if fullscreen || cfg!(target_os = "android") {
             attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
         let window = Arc::new(
