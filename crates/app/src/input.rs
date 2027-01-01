@@ -199,6 +199,11 @@ impl InputState {
             let n = k.names();
             std::array::from_fn(|i| parse_key(n[i]))
         };
+        // gilrs has no Android backend. Calling it is harmless today, but a
+        // future panic there would kill the activity before the first frame.
+        #[cfg(target_os = "android")]
+        let gilrs = None;
+        #[cfg(not(target_os = "android"))]
         let gilrs = match gilrs::Gilrs::new() {
             Ok(g) => Some(g),
             Err(e) => {

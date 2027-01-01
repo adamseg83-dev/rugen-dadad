@@ -101,6 +101,19 @@ or USB gamepad is read when Android reports it.
 On desktop, `RUGEN_TOUCH=1` shows the same overlay so the layout can be
 edited with the mouse.
 
+## If the app closes on launch
+
+The first line is written when the native library loads, before the rest of
+startup. The log is here, where a file manager can open it without a PC:
+
+```text
+Android/data/dev.rugen.app/files/rugen/startup.log
+```
+
+The same lines go to logcat under the tag `rugen`. A startup failure stays
+on screen instead of closing, and names that log. The phone tries OpenGL ES
+first, then Vulkan, because some Mali drivers fail on Vulkan.
+
 ## Limits
 
 - The APK is arm64-v8a.

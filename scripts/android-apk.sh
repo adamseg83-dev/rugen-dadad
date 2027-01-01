@@ -46,8 +46,30 @@ if [ "$KIND" = release ]; then
 fi
 
 echo "building librugen.so ($PROFILE, arm64-v8a)"
-mkdir -p android/app/src/main/jniLibs
+mkdir -p android/app/src/main/jniLibs/arm64-v8a
+# cpal/oboe is C++. The .so keeps undefined C++ runtime symbols unless it is
+# linked against libc++_shared. Android does not provide that library to apps,
+# so a missing link makes NativeActivity fail to load librugen.so and the
+# activity closes immediately.
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-lc++_shared"
 cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs/ build -p rugen --lib "${CARGO_FLAGS[@]}"
+CXX_SHARED="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+if [ ! -f "$CXX_SHARED" ]; then
+  echo "libc++_shared.so missing from the NDK: $CXX_SHARED" >&2
+  exit 1
+fi
+cp "$CXX_SHARED" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+# Debug builds keep hundreds of MB of debug info. A phone can fail to load
+# that library, which looks like an immediate crash. Strip debug info and
+# keep the dynamic symbols NativeActivity needs (`android_main`).
+SO="android/app/src/main/jniLibs/arm64-v8a/librugen.so"
+STRIP="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+if [ -x "$STRIP" ]; then
+  "$STRIP" --strip-debug "$SO"
+  echo "stripped $SO ($(du -h "$SO" | cut -f1))"
+else
+  echo "warning: llvm-strip missing; APK keeps the unstripped library" >&2
+fi
 
 # APK assets: motif + base data
 ASSETS=android/app/src/main/assets

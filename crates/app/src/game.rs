@@ -475,6 +475,8 @@ pub struct Shell {
     warm_fight: Option<(String, Config, Box<Match>)>,
     /// Android first launch: ask internal storage or SD card.
     storage_ask: bool,
+    /// Startup failure shown on screen instead of closing the activity.
+    fatal: Option<String>,
 }
 
 /// What a fight loaded ahead on the versus screen is good for: this setup
@@ -552,14 +554,19 @@ impl Shell {
                 None
             }
         };
-        let audio = match Audio::new() {
-            Ok(mut a) => {
+        let audio = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(Audio::new)) {
+            Ok(Ok(mut a)) => {
                 a.set_master_volume(config.audio.master);
                 a.set_music_volume(config.audio.music);
                 Some(a)
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 log::warn!("audio disabled: {e}");
+                None
+            }
+            Err(_) => {
+                log::warn!("audio disabled: the audio backend panicked");
+                crate::android::note("audio backend panicked; continuing without sound");
                 None
             }
         };
@@ -638,6 +645,7 @@ impl Shell {
             touch_at: (0.0, 0.0),
             warm_fight: None,
             storage_ask: crate::android::needs_choice(),
+            fatal: None,
         }
     }
 
@@ -1097,7 +1105,13 @@ impl Shell {
             Some(_) => Screen::Launcher(Box::new(LauncherScreen::new(games))),
             None => {
                 log::error!("no system.def: cannot show the launcher");
-                self.quit = true;
+                let msg = "rugen could not load its screenpack. See the startup log.".to_string();
+                crate::android::note(&msg);
+                if cfg!(target_os = "android") {
+                    self.fatal = Some(msg);
+                } else {
+                    self.quit = true;
+                }
                 Screen::Blank
             }
         };
@@ -3145,6 +3159,10 @@ impl Shell {
             let (ww, wh) = r.size();
             crate::android::draw_ask(r, &cam, ww as f32, wh as f32);
         }
+        if let Some(msg) = self.fatal.as_deref() {
+            let (ww, wh) = r.size();
+            crate::android::draw_fatal(r, &cam, ww as f32, wh as f32, msg);
+        }
         if self.fade > 0.0 {
             r.rect(
                 [-100_000.0, -100_000.0],
@@ -3548,6 +3566,13 @@ impl ApplicationHandler for Shell {
                 Err(msg) => {
                     log::error!("{msg}");
                     eprintln!("{msg}");
+                    crate::android::note(&msg);
+                    if cfg!(target_os = "android") {
+                        // Stay open and try again on the next resume. Closing
+                        // here looks like a crash and leaves no screen.
+                        self.fatal = Some(msg);
+                        return;
+                    }
                     self.quit = true;
                     event_loop.exit();
                     return;
@@ -3582,6 +3607,13 @@ impl ApplicationHandler for Shell {
             m.init_gpu(&mut gpu.renderer);
         }
         self.gpu = Some(gpu);
+        if self
+            .fatal
+            .as_deref()
+            .is_some_and(|m| m.contains("graphics device"))
+        {
+            self.fatal = None;
+        }
         if let Some(root) = crate::android::retry_pending() {
             let _ = root;
             self.adopt_android_root();

@@ -778,32 +778,275 @@ pub fn extract_assets(app: &winit::platform::android::activity::AndroidApp, dest
     }
 }
 
+/// Paths used before `AndroidApp` can name the real directories.
+#[cfg(target_os = "android")]
+const EARLY_LOGS: [&str; 3] = [
+    "/storage/emulated/0/Android/data/dev.rugen.app/files/rugen/startup.log",
+    "/data/user/0/dev.rugen.app/files/rugen/startup.log",
+    "/data/data/dev.rugen.app/files/rugen/startup.log",
+];
+
+/// Runs when the native library is loaded, before `android_main`.
+/// A failed load never reaches here; a successful load leaves this line
+/// in the startup log even if the activity dies immediately afterwards.
+#[cfg(target_os = "android")]
+extern "C" fn log_library_loaded() {
+    early_log("librugen.so loaded");
+}
+
+#[cfg(target_os = "android")]
+#[used]
+#[allow(unsafe_code)]
+#[unsafe(link_section = ".init_array")]
+static LIBRARY_LOADED: extern "C" fn() = log_library_loaded;
+
+/// Write one line to the startup log and to logcat. Safe before the logger exists.
+#[cfg(target_os = "android")]
+fn early_log(line: &str) {
+    #[allow(unsafe_code)]
+    unsafe {
+        let tag = std::ffi::CString::new("rugen").unwrap_or_default();
+        let text = std::ffi::CString::new(line).unwrap_or_default();
+        // 4 = ANDROID_LOG_INFO
+        let _ = __android_log_write(4, tag.as_ptr(), text.as_ptr());
+    }
+    for path in EARLY_LOGS {
+        append_log_path(Path::new(path), line);
+    }
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(
+        prio: i32,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> i32;
+}
+
+/// Append one line to the startup log. Safe to call before the logger exists.
+pub fn note(line: &str) {
+    #[cfg(target_os = "android")]
+    {
+        log::info!("{line}");
+        append_log(line);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = line;
+    }
+}
+
+/// Full-screen startup error. The activity stays open so the text can be read.
+pub fn draw_fatal(
+    r: &mut rugen_render::Renderer,
+    cam: &rugen_render::Camera,
+    ww: f32,
+    wh: f32,
+    msg: &str,
+) {
+    let full = AskRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    paint(r, cam, ww, wh, full, [0.08, 0.04, 0.04, 0.96], "");
+    let mut y = 0.18;
+    paint(
+        r,
+        cam,
+        ww,
+        wh,
+        AskRect {
+            x: 0.08,
+            y,
+            w: 0.84,
+            h: 0.08,
+        },
+        [0.45, 0.12, 0.10, 0.95],
+        "RUGEN COULD NOT START",
+    );
+    y += 0.12;
+    for line in wrap_fatal(msg) {
+        paint(
+            r,
+            cam,
+            ww,
+            wh,
+            AskRect {
+                x: 0.08,
+                y,
+                w: 0.84,
+                h: 0.07,
+            },
+            [0.16, 0.10, 0.10, 0.92],
+            &line,
+        );
+        y += 0.08;
+        if y > 0.78 {
+            break;
+        }
+    }
+    paint(
+        r,
+        cam,
+        ww,
+        wh,
+        AskRect {
+            x: 0.08,
+            y: 0.84,
+            w: 0.84,
+            h: 0.08,
+        },
+        [0.12, 0.12, 0.14, 0.92],
+        "SEE STARTUP.LOG IN APP FILES",
+    );
+}
+
+fn wrap_fatal(msg: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for raw in msg.lines() {
+        let mut rest = raw.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        while !rest.is_empty() {
+            let take = rest
+                .char_indices()
+                .nth(36)
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            let (head, tail) = rest.split_at(take);
+            lines.push(head.trim().to_string());
+            rest = tail.trim_start();
+        }
+    }
+    lines
+}
+
+#[cfg(target_os = "android")]
+static LOG_PATHS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "android")]
+fn append_log(line: &str) {
+    let paths = LOG_PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if paths.is_empty() {
+        early_log(line);
+        return;
+    }
+    for path in paths {
+        append_log_path(&path, line);
+    }
+}
+
+#[cfg(target_os = "android")]
+fn append_log_path(path: &Path, line: &str) {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{stamp} {line}");
+        let _ = f.flush();
+    }
+}
+
+/// Log file the player can open without a PC, plus the private copy.
+#[cfg(target_os = "android")]
+fn start_log(app: &winit::platform::android::activity::AndroidApp) {
+    let mut paths = Vec::new();
+    if let Some(ext) = app.external_data_path() {
+        paths.push(ext.join("rugen").join("startup.log"));
+    }
+    if let Some(private) = app.internal_data_path() {
+        paths.push(private.join("rugen").join("startup.log"));
+    }
+    if paths.is_empty() {
+        paths.push(PathBuf::from(
+            "/storage/emulated/0/Android/data/dev.rugen.app/files/rugen/startup.log",
+        ));
+    }
+    *LOG_PATHS.lock().unwrap_or_else(|e| e.into_inner()) = paths;
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("panic: {info}");
+        log::error!("{msg}");
+        append_log(&msg);
+        previous(info);
+    }));
+    note("startup log ready");
+}
+
 /// Android activity entry. winit needs the `AndroidApp` on the event loop.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    // First line after native entry, before logger, storage, audio or the GPU.
+    early_log("android_main entered");
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
             .with_tag("rugen"),
     );
+    start_log(&app);
+    note("android_main");
+    let app_for_error = app.clone();
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_activity(app)));
+    let message = match started {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => format!("{e:#}"),
+        Err(payload) => panic_message(payload),
+    };
+    note(&format!("startup failed: {message}"));
+    if let Err(e) = show_fatal(app_for_error, &message) {
+        note(&format!("could not show the error screen: {e:#}"));
+    }
+}
+
+#[cfg(target_os = "android")]
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "startup panicked".into()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn run_activity(app: winit::platform::android::activity::AndroidApp) -> anyhow::Result<()> {
     remember_android(&app);
     let private = app
         .internal_data_path()
         .unwrap_or_else(|| PathBuf::from("/data/data/dev.rugen.app/files"));
+    note(&format!("private {}", private.display()));
     let assets = private.join("assets");
     extract_assets(&app, &assets);
+    note("assets extracted");
     boot_storage(private, assets.clone());
-    log::info!(
-        "android {PACKAGE}: content {} assets {}",
+    note(&format!(
+        "content {} assets {}",
         content_root().unwrap_or_default().display(),
         assets_root().unwrap_or_default().display()
-    );
+    ));
 
     let lib = library();
     let config = crate::config::Config::load(&lib.root);
     crate::update::launch(&lib, &config, &[]);
+    note("opening the shell");
     let harness = crate::game::Harness::default();
     let mut shell = crate::game::Shell::new(
         config,
@@ -813,9 +1056,92 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
         harness,
         None,
     );
-    if let Err(e) = shell.run_android(app) {
-        log::error!("android: {e:#}");
+    note("shell ready");
+    shell.run_android(app)?;
+    note("event loop ended");
+    Ok(())
+}
+
+/// Keep the activity alive and draw the startup error.
+#[cfg(target_os = "android")]
+fn show_fatal(
+    app: winit::platform::android::activity::AndroidApp,
+    message: &str,
+) -> anyhow::Result<()> {
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    use winit::window::WindowId;
+
+    struct Fatal {
+        message: String,
+        gpu: Option<crate::gpu::Gpu>,
     }
+    impl ApplicationHandler for Fatal {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            if self.gpu.is_some() {
+                return;
+            }
+            match crate::gpu::Gpu::create(
+                event_loop,
+                (1280, 720),
+                true,
+                rugen_render::Presentation::Vsync,
+            ) {
+                Ok(g) => {
+                    g.window.request_redraw();
+                    self.gpu = Some(g);
+                }
+                Err(e) => note(&format!("error screen gpu: {e}")),
+            }
+        }
+        fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+            self.gpu = None;
+        }
+        fn window_event(
+            &mut self,
+            event_loop: &ActiveEventLoop,
+            _id: WindowId,
+            event: WindowEvent,
+        ) {
+            if matches!(event, WindowEvent::CloseRequested) {
+                event_loop.exit();
+                return;
+            }
+            if !matches!(event, WindowEvent::RedrawRequested) {
+                return;
+            }
+            let Some(g) = self.gpu.as_mut() else {
+                return;
+            };
+            let (w, h) = g.renderer.size();
+            let cam = rugen_render::Camera {
+                screen: [w as f32, h as f32],
+                center: [w as f32 * 0.5, h as f32 * 0.5],
+                zoom: 1.0,
+            };
+            g.renderer.begin();
+            draw_fatal(&mut g.renderer, &cam, w as f32, h as f32, &self.message);
+            let _ = g.renderer.end(&cam, [0.05, 0.03, 0.03, 1.0]);
+        }
+        fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+            if let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
+        }
+    }
+
+    let mut builder = EventLoop::builder();
+    builder.with_android_app(app);
+    let event_loop = builder.build()?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut fatal = Fatal {
+        message: message.to_string(),
+        gpu: None,
+    };
+    event_loop.run_app(&mut fatal)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -846,6 +1172,14 @@ mod tests {
         );
         let internal = Path::new("/storage/emulated/0/Android/data/dev.rugen.app/files");
         assert!(shared_root_from_app_dir(internal).is_none());
+    }
+
+    #[test]
+    fn fatal_text_wraps_for_the_error_screen() {
+        let lines = wrap_fatal("rugen could not start the graphics device on this phone");
+        assert!(lines.len() >= 2);
+        assert!(lines.iter().all(|l| l.chars().count() <= 36));
+        assert!(lines.join("").contains("graphics"));
     }
 
     #[test]
