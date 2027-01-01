@@ -6,6 +6,9 @@
 //! chars/              one .rgc per character (also .zip / .rar / folders to import)
 //! chars/originals/    imported archives, kept when `[content] keep_originals`
 //! stages/             one .rgs per stage (same rules)
+//! games/              optional: one folder per full MUGEN game (own chars/,
+//!                     stages/, data/ screenpack). Present with at least one
+//!                     valid game → rugen opens the launcher.
 //! data/               common1.cns, fightfx.*, common.snd, fight.*
 //! cache/              derived data, safe to delete:
 //!   chars/<id>-<key>/   manifest (rugen.json), portraits, card
@@ -301,7 +304,10 @@ impl Library {
                 candidates.push(up.to_path_buf());
             }
         }
-        if let Some(root) = candidates.iter().find(|c| c.join("chars").is_dir()) {
+        if let Some(root) = candidates
+            .iter()
+            .find(|c| c.join("chars").is_dir() || c.join("games").is_dir())
+        {
             return Self::portable(root.clone());
         }
         // system package (rpm / deb): /usr/bin/rugen with the read-only
@@ -311,7 +317,7 @@ impl Library {
             .and_then(|exe| Some(exe.parent()?.parent()?.join("share/rugen")))
             .filter(|s| s.join("motif").is_dir());
         if let (Some(assets), Some(root)) = (share, user_data_dir()) {
-            for d in ["chars", "stages", "themes"] {
+            for d in ["chars", "stages", "themes", "games"] {
                 let _ = fs::create_dir_all(root.join(d));
             }
             return Self {
@@ -336,6 +342,25 @@ impl Library {
     }
     pub fn stages_dir(&self) -> PathBuf {
         self.root.join("stages")
+    }
+    /// Full MUGEN games: `games/` next to `chars/` and `stages/`.
+    pub fn games_dir(&self) -> PathBuf {
+        self.root.join("games")
+    }
+    /// A library whose content lives in `game_root`. Bundled assets (motif,
+    /// shipped `data/`) stay those of `home`.
+    pub fn for_game(home: &Library, game_root: PathBuf) -> Self {
+        let lib = Self {
+            root: game_root,
+            assets: home.assets.clone(),
+            keep_originals: home.keep_originals,
+        };
+        vfs::set_cache_dir(&lib.cache_dir());
+        lib
+    }
+    /// Restore the vfs cache to this library (after leaving a launched game).
+    pub fn bind_cache(&self) {
+        vfs::set_cache_dir(&self.cache_dir());
     }
     /// `data/` next to the content (a player's own MUGEN data), else the
     /// one the release ships with the assets (`/usr/share/rugen/data` for a

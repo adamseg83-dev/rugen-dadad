@@ -1005,6 +1005,14 @@ turns = "TURNS"
 turns_desc = "ONE AFTER ANOTHER, WINNER STAYS IN"
 waiting_for_np = "WAITING FOR {p}P"
 
+[launcher]
+title = "GAMES"
+pick_a_game = "PICK A GAME"
+no_games = "NO GAMES FOUND"
+drop_games = "PUT EACH MUGEN GAME IN ITS OWN FOLDER UNDER GAMES/"
+n_games = "{n} GAMES"
+game_desc = "{chars} FIGHTERS · {stages} STAGES"
+
 [title]
 arenas = "ARENAS"
 desc_arcade = "Climb the ladder vs the CPU"

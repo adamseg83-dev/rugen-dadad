@@ -1003,6 +1003,14 @@ turns = "TURNS"
 turns_desc = "L'UN APRÈS L'AUTRE, LE GAGNANT RESTE"
 waiting_for_np = "EN ATTENTE DE {p}P"
 
+[launcher]
+title = "JEUX"
+pick_a_game = "CHOISIS UN JEU"
+no_games = "AUCUN JEU TROUVÉ"
+drop_games = "PLACE CHAQUE JEU MUGEN DANS SON PROPRE DOSSIER SOUS GAMES/"
+n_games = "{n} JEUX"
+game_desc = "{chars} COMBATTANTS · {stages} SCÈNES"
+
 [title]
 arenas = "ARENAS"
 desc_arcade = "Gravissez l'échelle contre le CPU"

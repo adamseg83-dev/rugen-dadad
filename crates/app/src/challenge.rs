@@ -423,12 +423,14 @@ pub fn boss_line(candidates: &[Candidate], flagged: &[String]) -> (Vec<String>, 
 /// The select.def a player can flag bosses in: `select.def` in the game
 /// root, else `data/select.def`.
 pub fn select_def(root: &Path) -> Option<PathBuf> {
-    [
-        root.join("select.def"),
-        root.join("data").join("select.def"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
+    crate::selectdef::find(root, &root.join("data")).or_else(|| {
+        [
+            root.join("select.def"),
+            root.join("data").join("select.def"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    })
 }
 
 /// Boss Rush line for the installed roster (manifest ids), and whether the

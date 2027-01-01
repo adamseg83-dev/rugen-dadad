@@ -1001,6 +1001,14 @@ turns = "TURNS"
 turns_desc = "SUNOD-SUNOD, NANANATILI ANG NANALO"
 waiting_for_np = "HINIHINTAY ANG {p}P"
 
+[launcher]
+title = "MGA LARO"
+pick_a_game = "PUMILI NG LARO"
+no_games = "WALANG LARONG NAKITA"
+drop_games = "ILAGAY ANG BAWAT MUGEN GAME SA SARILING FOLDER SA ILALIM NG GAMES/"
+n_games = "{n} LARO"
+game_desc = "{chars} MANDIRIGMA · {stages} ENTABLADO"
+
 [title]
 arenas = "ARENAS"
 desc_arcade = "Akyatin ang ladder laban sa CPU"

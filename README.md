@@ -23,6 +23,10 @@ Builds for Windows, Linux (`.rpm`, `.deb`, tarball) and macOS are on the
 2. Drop stages (`.zip`, `.rar`, folders or `.rgs`) into `stages/`.
 3. Run `rugen`. New content is converted on launch, then the title screen opens.
 
+To host several full MUGEN games, put each one in its own folder under
+`games/` (`chars/`, `stages/`, `data/` with `system.def` and `select.def`).
+rugen then opens a launcher; see [docs/games.md](docs/games.md).
+
 ```sh
 rugen                 # the full game
 rugen play kfm        # a quick match against the computer
@@ -102,6 +106,7 @@ rugen play kfm        # a quick match against the computer
 
 - [ ] **Translations (i18n)**: the menus in 10+ languages: Brazilian Portuguese, Spanish, French, Italian, German, Polish, Turkish, Indonesian, Filipino and Japanese.
 - [ ] **Fighter library (SHARE)**: opt-in sharing of fighters you made or may share, with reports and takedowns; stored on Cloudflare R2.
+- [ ] **Android**: the same engine on phones, with `games/` as the library of full MUGEN installs.
 
 ## Build from source
 

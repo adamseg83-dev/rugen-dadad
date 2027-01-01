@@ -16,10 +16,12 @@ pub struct TitleScreen {
     netplay: bool,
     /// The Training pause menu runs the LESSONS: no TUTORIAL entry.
     lessons: bool,
+    /// This title belongs to a game opened from the launcher: EXIT returns there.
+    launched: bool,
 }
 
 impl TitleScreen {
-    pub fn new(sys: &SystemData, netplay: bool, lessons: bool) -> Self {
+    pub fn new(sys: &SystemData, netplay: bool, lessons: bool, launched: bool) -> Self {
         let bg = match StageVisual::load_prefixed(&sys.def_path, "titlebg", Some(&sys.sff_path)) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -33,6 +35,7 @@ impl TitleScreen {
             top: 0,
             netplay,
             lessons,
+            launched,
         }
     }
 
@@ -116,6 +119,7 @@ impl TitleScreen {
         if any(|b| b.a || b.b || b.c || b.x || b.y || b.z || b.s) {
             sfx(sys.title.done_snd);
             return Some(match items[self.cursor].0 {
+                Mode::Exit if self.launched => Transition::Launcher,
                 Mode::Exit => Transition::Quit,
                 Mode::Netplay => Transition::Netplay,
                 Mode::Options => Transition::Options,

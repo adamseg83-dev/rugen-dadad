@@ -684,6 +684,7 @@ pub fn screens(ui: &Path) -> anyhow::Result<()> {
         ("practice.toml", PRACTICE_TOML),
         ("teams.toml", TEAMS_TOML),
         ("debug.toml", DEBUG_TOML),
+        ("launcher.toml", LAUNCHER_TOML),
     ] {
         std::fs::write(ui.join(name), text)?;
     }
@@ -703,3 +704,4 @@ const CHALLENGE_TOML: &str = include_str!("inkscreens/challenge.toml");
 const PRACTICE_TOML: &str = include_str!("inkscreens/practice.toml");
 const TEAMS_TOML: &str = include_str!("inkscreens/teams.toml");
 const DEBUG_TOML: &str = include_str!("inkscreens/debug.toml");
+const LAUNCHER_TOML: &str = include_str!("inkscreens/launcher.toml");

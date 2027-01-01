@@ -60,12 +60,14 @@ struct Shared {
     items: Vec<Item>,
     /// Indices into `items`, next first.
     queue: VecDeque<usize>,
+    /// Bumped on [`reload`] so in-flight work from the previous library is dropped.
+    generation: u64,
 }
 
 pub struct Preparer {
     shared: Mutex<Shared>,
     wake: Condvar,
-    lib: Library,
+    lib: Mutex<Library>,
 }
 
 static PREPARER: OnceLock<Arc<Preparer>> = OnceLock::new();
@@ -108,7 +110,7 @@ pub fn start(lib: &Library) -> Arc<Preparer> {
     let p = Arc::new(Preparer {
         shared: Mutex::new(Shared::default()),
         wake: Condvar::new(),
-        lib: lib.clone(),
+        lib: Mutex::new(lib.clone()),
     });
     let _ = PREPARER.set(p.clone());
     let p = PREPARER.get().cloned().unwrap_or(p);
@@ -143,6 +145,41 @@ pub fn start(lib: &Library) -> Arc<Preparer> {
             });
     }
     p
+}
+
+/// Point the running preparer at `lib` (launcher ↔ a game). Starts one
+/// when none is running yet.
+pub fn reload(lib: &Library) -> Arc<Preparer> {
+    let Some(p) = PREPARER.get() else {
+        return start(lib);
+    };
+    *p.lib.lock().unwrap_or_else(|e| e.into_inner()) = lib.clone();
+    {
+        let mut s = p.lock();
+        s.generation = s.generation.wrapping_add(1);
+        s.items.clear();
+        s.queue.clear();
+        for (stage, entries) in [(true, lib.stages()), (false, lib.chars())] {
+            for entry in entries {
+                let estimate = estimate(&entry);
+                let n = s.items.len();
+                s.queue.push_back(n);
+                s.items.push(Item {
+                    stage,
+                    entry,
+                    state: State::Queued,
+                    estimate,
+                });
+            }
+        }
+        log::info!(
+            "preparing {} fighters and stages for {}",
+            s.items.len(),
+            lib.root.display()
+        );
+    }
+    p.wake.notify_all();
+    p.clone()
 }
 
 /// Run this thread (and the encoder threads it starts, which inherit it)
@@ -182,7 +219,7 @@ impl Preparer {
 
     fn work(&self) {
         loop {
-            let (i, stage, entry) = {
+            let (i, stage, entry, generation, lib) = {
                 let mut s = self.lock();
                 let i = loop {
                     if let Some(i) = s.queue.pop_front() {
@@ -192,13 +229,14 @@ impl Preparer {
                 };
                 let it = &mut s.items[i];
                 it.state = State::Working(Instant::now(), it.estimate);
-                (i, it.stage, it.entry.clone())
+                let lib = self.lib.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                (i, it.stage, it.entry.clone(), s.generation, lib)
             };
             let started = Instant::now();
             let result = if stage {
-                self.lib.prepare_stage(&entry)
+                lib.prepare_stage(&entry)
             } else {
-                crate::verify::prepare_verified(&self.lib, &entry)
+                crate::verify::prepare_verified(&lib, &entry)
             };
             let state = match result {
                 Ok((dir, m)) => State::Ready(Box::new((dir, m))),
@@ -213,6 +251,9 @@ impl Preparer {
                 started.elapsed().as_millis()
             );
             let mut s = self.lock();
+            if s.generation != generation || i >= s.items.len() {
+                continue;
+            }
             s.items[i].state = state;
             if s.items.iter().all(|it| it.state.done()) {
                 log::info!(

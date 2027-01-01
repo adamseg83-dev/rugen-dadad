@@ -1003,6 +1003,14 @@ turns = "TURNS"
 turns_desc = "UNO TRAS OTRO, EL GANADOR SE QUEDA"
 waiting_for_np = "ESPERANDO A {p}P"
 
+[launcher]
+title = "JUEGOS"
+pick_a_game = "ELIGE UN JUEGO"
+no_games = "NO HAY JUEGOS"
+drop_games = "PON CADA JUEGO MUGEN EN SU PROPIA CARPETA DENTRO DE GAMES/"
+n_games = "{n} JUEGOS"
+game_desc = "{chars} LUCHADORES · {stages} ESCENARIOS"
+
 [title]
 arenas = "ARENAS"
 desc_arcade = "Sube la escalera contra la CPU"

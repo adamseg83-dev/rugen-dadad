@@ -13,6 +13,8 @@ Cargo.lock.orig
 !/chars/README.md
 /stages/*
 !/stages/README.md
+/games/*
+!/games/README.md
 /data/
 /cache/
 rugen.toml
