@@ -1450,6 +1450,76 @@ fn append_log(line: &str) {
     for path in paths {
         append_log_path(&path, line);
     }
+    // the copy the player can open: written only once access is granted
+    let shared = Path::new(INTERNAL_ROOT);
+    if shared.is_dir() {
+        append_log_path(&shared.join("crash.log"), line);
+    }
+}
+
+/// Why Android ended the previous run (Android 11+). A native crash or a
+/// kill for memory never reaches the panic hook; the system still records it.
+#[cfg(target_os = "android")]
+fn note_last_exit() {
+    let found = with_jni(|env, activity| {
+        use jni::objects::{JObject, JString, JValue};
+        if sdk_version(env)? < 30 {
+            return Ok(None);
+        }
+        let service = env.new_string("activity")?;
+        let manager = env
+            .call_method(
+                &activity,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        let list = env
+            .call_method(
+                &manager,
+                "getHistoricalProcessExitReasons",
+                "(Ljava/lang/String;II)Ljava/util/List;",
+                &[
+                    JValue::Object(&JObject::null()),
+                    JValue::Int(0),
+                    JValue::Int(1),
+                ],
+            )?
+            .l()?;
+        if env.call_method(&list, "size", "()I", &[])?.i()? == 0 {
+            return Ok(None);
+        }
+        let info = env
+            .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(0)])?
+            .l()?;
+        let reason = env.call_method(&info, "getReason", "()I", &[])?.i()?;
+        let status = env.call_method(&info, "getStatus", "()I", &[])?.i()?;
+        let text = env
+            .call_method(&info, "getDescription", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let text = if text.is_null() {
+            String::new()
+        } else {
+            env.get_string(&JString::from(text))?.into()
+        };
+        Ok(Some((reason, status, text)))
+    });
+    if let Ok(Some((reason, status, text))) = found {
+        let name = match reason {
+            1 => "exit",
+            2 => "signal",
+            3 => "low memory",
+            4 => "java crash",
+            5 => "native crash",
+            6 => "not responding",
+            10 => "closed by user",
+            _ => "other",
+        };
+        note(&format!(
+            "previous run ended: {name} ({reason}) status {status} {text}"
+        ));
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -1546,6 +1616,7 @@ fn run_activity(app: winit::platform::android::activity::AndroidApp) -> anyhow::
     let assets = assets_dir(&private);
     extract_assets(&app, &assets);
     boot_storage(private, assets.clone());
+    note_last_exit();
     note(&format!(
         "content {} assets {}",
         content_root().unwrap_or_default().display(),

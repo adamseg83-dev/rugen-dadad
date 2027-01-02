@@ -1186,6 +1186,7 @@ impl Shell {
     /// Load a game folder: its chars/, stages/ and data/ screenpack.
     fn enter_game(&mut self, game: crate::games::Game) {
         log::info!("launching game {} ({})", game.name, game.path.display());
+        crate::android::note(&format!("open game {}", game.path.display()));
         self.lib = Library::for_game(&self.home_lib, game.path.clone());
         self.lib.keep_originals = self.config.content.keep_originals;
         self.data_dir = self.lib.data_dir();
@@ -1193,9 +1194,13 @@ impl Shell {
         self.launched = Some(game);
         self.booted = false;
         self.theme_watch = None;
+        crate::android::note(&format!("screenpack {}", self.motif_dir.display()));
         match SystemData::load(&self.motif_dir, &self.data_dir) {
             Ok(s) => self.system = Some(s),
-            Err(e) => log::warn!("system.def not loaded: {e:#}"),
+            Err(e) => {
+                log::warn!("system.def not loaded: {e:#}");
+                crate::android::note(&format!("system.def not loaded: {e:#}"));
+            }
         }
         if !self.quick {
             self.lib.tidy();
@@ -1553,6 +1558,11 @@ impl Shell {
     }
 
     fn transition(&mut self, t: Transition) {
+        // breadcrumb for a crash that leaves no message of its own
+        if cfg!(target_os = "android") {
+            let name: String = format!("{t:?}").chars().take(60).collect();
+            crate::android::note(&format!("screen: {name}"));
+        }
         if !matches!(t, Transition::Fight(_)) {
             self.drop_warm_fight();
         }
@@ -3677,6 +3687,131 @@ impl Shell {
         true
     }
 
+    fn on_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.dirty = true;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                // unsaved options / controls: ask SAVE / DISCARD / CANCEL
+                // first, as leaving the screen does (the classic options
+                // screen saves on the way out, as leaving it does)
+                self.track_unsaved();
+                let ask = match (&mut self.screen, self.system.as_ref()) {
+                    (Screen::Ui(u), Some(sys)) => u.ask_before_quit(sys),
+                    _ => false,
+                };
+                if !ask {
+                    self.save_classic_options();
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Resized(s) => {
+                let (w, h) = self.harness.window.unwrap_or((s.width, s.height));
+                self.touch.resize(w, h);
+                if let Some(g) = &mut self.gpu {
+                    g.renderer.resize(w, h);
+                    crate::machine::set_display(w, h);
+                }
+            }
+            WindowEvent::RedrawRequested if !self.background => {
+                if self.vsync_paced {
+                    // wait for the vblank first, then simulate: the frame
+                    // drawn next carries the newest input to the screen
+                    let ok = self
+                        .gpu
+                        .as_mut()
+                        .is_some_and(|g| g.renderer.acquire().is_ok());
+                    if ok {
+                        self.guarded(Self::run_ticks);
+                    }
+                    self.last_redraw = Instant::now();
+                }
+                self.guarded(Self::render);
+                if self.quit {
+                    event_loop.exit();
+                }
+            }
+            // keys released while another window has the focus never send their
+            // release here: forget them all instead of leaving them held
+            WindowEvent::ModifiersChanged(m) => {
+                self.ctrl = m.state().control_key() || m.state().super_key();
+            }
+            // the permission dialog of Android 10 and older only moves the focus
+            WindowEvent::Focused(true) if cfg!(target_os = "android") => {
+                self.recheck_storage();
+            }
+            WindowEvent::Focused(false) => {
+                self.ctrl = false;
+                self.input.release_all();
+                self.menu_keys = Buttons::default();
+                self.menu_taps = Buttons::default();
+                self.pause_on_focus_loss();
+            }
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
+                if event.state == ElementState::Pressed {
+                    self.latency.key();
+                }
+                let key = event.logical_key.clone();
+                self.key(&key, event.state == ElementState::Pressed);
+                if self.quit && self.harness.shot.is_none() {
+                    event_loop.exit();
+                }
+            }
+            // a scripted run is driven by the script alone; a stray cursor would steal
+            // focus. `[input] mouse = false` (the default) keeps the mouse out entirely.
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+                if self.harness.script.is_some()
+                    || (!self.config.input.mouse && !self.touch_overlay()) => {}
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_moved(position.x as f32, position.y as f32);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.mouse.left();
+                self.mouse_to_screen(MouseEvent::Left);
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => {
+                if self.fatal.is_some() {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        crate::android::tap_fatal(x, y, w as f32, h as f32);
+                    }
+                } else if self.storage_ask {
+                    if state == ElementState::Pressed
+                        && let Some(g) = self.gpu.as_ref()
+                    {
+                        let (w, h) = g.renderer.size();
+                        let (x, y) = self.touch_at;
+                        if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
+                            self.adopt_android_root();
+                        }
+                        self.storage_ask = crate::android::needs_choice();
+                    }
+                } else {
+                    self.mouse_button(state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                self.mouse_wheel(lines);
+            }
+            WindowEvent::Touch(t) => self.touch_event(t),
+            _ => {}
+        }
+    }
+
     /// Finger down / move / up: menus act like a mouse, fights use the overlay.
     fn touch_event(&mut self, t: winit::event::Touch) {
         use winit::event::TouchPhase;
@@ -3839,128 +3974,7 @@ impl ApplicationHandler for Shell {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if !matches!(event, WindowEvent::RedrawRequested) {
-            self.dirty = true;
-        }
-        match event {
-            WindowEvent::CloseRequested => {
-                // unsaved options / controls: ask SAVE / DISCARD / CANCEL
-                // first, as leaving the screen does (the classic options
-                // screen saves on the way out, as leaving it does)
-                self.track_unsaved();
-                let ask = match (&mut self.screen, self.system.as_ref()) {
-                    (Screen::Ui(u), Some(sys)) => u.ask_before_quit(sys),
-                    _ => false,
-                };
-                if !ask {
-                    self.save_classic_options();
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Resized(s) => {
-                let (w, h) = self.harness.window.unwrap_or((s.width, s.height));
-                self.touch.resize(w, h);
-                if let Some(g) = &mut self.gpu {
-                    g.renderer.resize(w, h);
-                    crate::machine::set_display(w, h);
-                }
-            }
-            WindowEvent::RedrawRequested if !self.background => {
-                if self.vsync_paced {
-                    // wait for the vblank first, then simulate: the frame
-                    // drawn next carries the newest input to the screen
-                    let ok = self
-                        .gpu
-                        .as_mut()
-                        .is_some_and(|g| g.renderer.acquire().is_ok());
-                    if ok {
-                        self.guarded(Self::run_ticks);
-                    }
-                    self.last_redraw = Instant::now();
-                }
-                self.guarded(Self::render);
-                if self.quit {
-                    event_loop.exit();
-                }
-            }
-            // keys released while another window has the focus never send their
-            // release here: forget them all instead of leaving them held
-            WindowEvent::ModifiersChanged(m) => {
-                self.ctrl = m.state().control_key() || m.state().super_key();
-            }
-            // the permission dialog of Android 10 and older only moves the focus
-            WindowEvent::Focused(true) if cfg!(target_os = "android") => {
-                self.recheck_storage();
-            }
-            WindowEvent::Focused(false) => {
-                self.ctrl = false;
-                self.input.release_all();
-                self.menu_keys = Buttons::default();
-                self.menu_taps = Buttons::default();
-                self.pause_on_focus_loss();
-            }
-            WindowEvent::KeyboardInput { event, .. } if !event.repeat => {
-                if event.state == ElementState::Pressed {
-                    self.latency.key();
-                }
-                let key = event.logical_key.clone();
-                self.key(&key, event.state == ElementState::Pressed);
-                if self.quit && self.harness.shot.is_none() {
-                    event_loop.exit();
-                }
-            }
-            // a scripted run is driven by the script alone; a stray cursor would steal
-            // focus. `[input] mouse = false` (the default) keeps the mouse out entirely.
-            WindowEvent::CursorMoved { .. }
-            | WindowEvent::MouseInput { .. }
-            | WindowEvent::MouseWheel { .. }
-                if self.harness.script.is_some()
-                    || (!self.config.input.mouse && !self.touch_overlay()) => {}
-            WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_moved(position.x as f32, position.y as f32);
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.mouse.left();
-                self.mouse_to_screen(MouseEvent::Left);
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: winit::event::MouseButton::Left,
-                ..
-            } => {
-                if self.fatal.is_some() {
-                    if state == ElementState::Pressed
-                        && let Some(g) = self.gpu.as_ref()
-                    {
-                        let (w, h) = g.renderer.size();
-                        let (x, y) = self.touch_at;
-                        crate::android::tap_fatal(x, y, w as f32, h as f32);
-                    }
-                } else if self.storage_ask {
-                    if state == ElementState::Pressed
-                        && let Some(g) = self.gpu.as_ref()
-                    {
-                        let (w, h) = g.renderer.size();
-                        let (x, y) = self.touch_at;
-                        if crate::android::tap_ask(x, y, w as f32, h as f32).is_some() {
-                            self.adopt_android_root();
-                        }
-                        self.storage_ask = crate::android::needs_choice();
-                    }
-                } else {
-                    self.mouse_button(state == ElementState::Pressed);
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
-                self.mouse_wheel(lines);
-            }
-            WindowEvent::Touch(t) => self.touch_event(t),
-            _ => {}
-        }
+        self.guarded(|s| s.on_window_event(event_loop, event));
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

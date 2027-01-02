@@ -82,9 +82,32 @@ pub fn find(root: &Path, id: &str) -> Option<Game> {
         .find(|g| g.id.eq_ignore_ascii_case(id))
 }
 
-/// The screenpack folder of a game: `data/` when it holds `system.def`,
-/// else the game root.
+/// `[Options] motif` of `data/mugen.cfg`, as the folder of that
+/// `system.def`. MUGEN writes it relative to the game folder; some packs
+/// write it relative to `data/`.
+fn configured_screenpack(game: &Path) -> Option<PathBuf> {
+    let cfg = rugen_formats::vfs::resolve(game, "data/mugen.cfg")?;
+    let cfg = Def::open(cfg).ok()?;
+    let motif = cfg.section("options")?.str("motif")?;
+    let motif = motif.trim().trim_matches('"');
+    let found = [game.to_path_buf(), game.join("data")]
+        .iter()
+        .find_map(|dir| rugen_formats::vfs::resolve(dir, motif))?;
+    let is_system_def = found
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("system.def"));
+    if !is_system_def || !found.is_file() {
+        return None;
+    }
+    found.parent().map(Path::to_path_buf)
+}
+
+/// The screenpack folder of a game: the one `mugen.cfg` selects, else `data/`
+/// when it holds `system.def`, else the game root.
 pub fn screenpack_dir(game: &Path) -> PathBuf {
+    if let Some(dir) = configured_screenpack(game) {
+        return dir;
+    }
     let data = game.join("data");
     if data.join("system.def").is_file() {
         data
@@ -178,6 +201,25 @@ mod tests {
             write_game(&root, &format!("game{i:02}"), &format!("Game {i:02}"));
         }
         assert_eq!(discover(&root).len(), 24);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mugen_cfg_picks_the_screenpack() {
+        let root = std::env::temp_dir().join(format!("rugen-motif-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        write_game(&root, "kof", "Stock");
+        let game = root.join("games").join("kof");
+        assert_eq!(screenpack_dir(&game), game.join("data"));
+        let pack = game.join("data").join("hd");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("system.def"), "[Info]\nname = \"HD\"\n").unwrap();
+        for motif in ["data/hd/system.def", "hd\\system.def"] {
+            let cfg = format!("[Options]\nmotif = {motif} ; chosen\n");
+            std::fs::write(game.join("data").join("mugen.cfg"), cfg).unwrap();
+            assert_eq!(screenpack_dir(&game), pack, "{motif}");
+        }
+        assert_eq!(discover(&root)[0].name, "HD");
         let _ = std::fs::remove_dir_all(&root);
     }
 
