@@ -32,6 +32,19 @@ struct Cell {
     big_tex: Option<TextureId>,
     /// Stage assigned in select.def, if any.
     stage: Option<String>,
+    /// Portrait scale: motif width over the character's `localcoord` width.
+    zoom: f32,
+}
+
+/// The width of a character's `localcoord` from its .def text; 320 (classic
+/// MUGEN) when it names none.
+fn def_width(def: &str) -> f32 {
+    def.lines()
+        .filter_map(|l| l.split(';').next()?.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("localcoord"))
+        .and_then(|(_, v)| v.split(',').next()?.trim().parse().ok())
+        .filter(|w: &f32| *w >= 1.0)
+        .unwrap_or(320.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +129,8 @@ impl SelectScreen {
                     };
                     let small = load(&m.portrait_small);
                     let big = load(&m.portrait_big);
+                    let def = rugen_formats::vfs::read(&m.def_path(&dir)).unwrap_or_default();
+                    let zoom = sys.localcoord[0] / def_width(&String::from_utf8_lossy(&def));
                     cells.push(Cell {
                         dir,
                         manifest: m,
@@ -124,6 +139,7 @@ impl SelectScreen {
                         small_tex: None,
                         big_tex: None,
                         stage: None,
+                        zoom,
                     });
                 }
                 Err(err) => log::warn!("{}: {err}", e.id),
@@ -342,6 +358,7 @@ impl SelectScreen {
                     .unwrap_or_default(),
                 c.and_then(|c| c.big.clone()),
             )
+            .zoomed(c.map_or(1.0, |c| c.zoom))
         };
         Some(Transition::Versus(
             setup,
@@ -380,6 +397,56 @@ impl SelectScreen {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// A finger on the select screen, at `x`,`y` in the screen's world
+    /// space. Returns the button presses it stands for: the first tap on a
+    /// portrait moves the cursor there, a tap on the cursor picks it. On the
+    /// stage strip the screen's thirds are previous, confirm and next.
+    pub fn tap(&mut self, sys: &SystemData, x: f32, y: f32) -> Option<[Buttons; 2]> {
+        let mut out = [Buttons::default(); 2];
+        match self.phase {
+            Phase::Chars => {
+                let side = (0..2).find(|&s| self.human[s] && !self.done[s])?;
+                let s = &sys.select;
+                let ox = -sys.localcoord[0] / 2.0;
+                let pitch = [
+                    s.cell_size[0] + s.cell_spacing,
+                    s.cell_size[1] + s.cell_spacing,
+                ];
+                let (dx, dy) = (x - ox - s.pos[0], y - s.pos[1]);
+                if dx < 0.0 || dy < 0.0 {
+                    return None;
+                }
+                let col = (dx / pitch[0].max(1.0)) as usize;
+                let row = (dy / pitch[1].max(1.0)) as usize;
+                if col >= s.columns || row >= s.rows {
+                    return None;
+                }
+                let at = [self.scroll + row as i32, col as i32];
+                if matches!(self.slot_at(sys, at), Slot::Empty) {
+                    return None;
+                }
+                if self.cursor[side] == at {
+                    out[side].a = true;
+                } else {
+                    self.cursor[side] = at;
+                }
+            }
+            Phase::Stage => {
+                let side = if self.human[0] { 0 } else { 1 };
+                let third = sys.localcoord[0] / 6.0;
+                if x < -third {
+                    out[side].l = true;
+                } else if x > third {
+                    out[side].r = true;
+                } else {
+                    out[side].a = true;
+                }
+            }
+            Phase::Done => return None,
+        }
+        Some(out)
     }
 
     pub fn tick(
@@ -634,7 +701,7 @@ impl SelectScreen {
                                 [x + ox + s.portrait_offset[0], y + s.portrait_offset[1]],
                                 [axis[0] as f32, axis[1] as f32],
                             );
-                            d.scale = s.portrait_scale;
+                            d.scale = s.portrait_scale.map(|v| v * cell.zoom);
                             r.draw(d);
                         }
                         let badge = match cell.manifest.verify.as_ref().map(|v| v.verdict.as_str())
@@ -686,6 +753,16 @@ impl SelectScreen {
                 && let Some(p) = sys.sheet.get(r, g, n)
             {
                 r.draw(Draw::new(p.tex, p.pal, [x + ox, y], p.axis));
+            } else {
+                // an animated cursor (`cursor.active.anim`): mark the cell anyway
+                let colour = [[1.0, 0.85, 0.1, 1.0], [0.2, 0.6, 1.0, 1.0]][side];
+                let (x0, y0) = (x + ox, y);
+                let (x1, y1) = (x0 + s.cell_size[0], y0 + s.cell_size[1]);
+                let edge = (s.cell_size[0] * 0.07).max(1.0);
+                r.rect([x0, y0], [x1, y0 + edge], colour);
+                r.rect([x0, y1 - edge], [x1, y1], colour);
+                r.rect([x0, y0], [x0 + edge, y1], colour);
+                r.rect([x1 - edge, y0], [x1, y1], colour);
             }
         }
         for side in 0..2 {
@@ -711,7 +788,7 @@ impl SelectScreen {
                     [s.face_offset[side][0] + ox, s.face_offset[side][1]],
                     [axis[0] as f32, axis[1] as f32],
                 );
-                d.scale = s.face_scale[side];
+                d.scale = s.face_scale[side].map(|v| v * cell.zoom);
                 d.hflip = s.face_facing[side] < 0.0;
                 r.draw(d);
             }
@@ -744,14 +821,7 @@ impl SelectScreen {
         if let Some(b) = self.bg.as_mut() {
             b.draw(r, 1, [0.0, 0.0], 1.0, sw, Default::default());
         }
-        (
-            Camera {
-                screen: [sw, lc[1]],
-                center: [0.0, lc[1] / 2.0],
-                zoom: (sw / lc[0]).min(1.0),
-            },
-            clear,
-        )
+        (crate::menutouch::menu_camera(lc, w as f32, h as f32), clear)
     }
 }
 
@@ -841,5 +911,16 @@ mod tests {
     fn wrapping_to_the_first_row_scrolls_home() {
         assert_eq!(follow_scroll(0, 2, 2, 4), 0);
         assert_eq!(follow_scroll(3, 0, 2, 4), 2);
+    }
+}
+
+#[cfg(test)]
+mod def_width_tests {
+    use super::def_width;
+
+    #[test]
+    fn localcoord_width_comes_from_the_def_and_defaults_to_320() {
+        assert_eq!(def_width("[Info]\nlocalcoord = 1280,720 ;hd"), 1280.0);
+        assert_eq!(def_width("[Info]\n;localcoord = 1427,240\n"), 320.0);
     }
 }

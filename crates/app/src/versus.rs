@@ -13,6 +13,8 @@ pub struct Portrait {
     pub name: String,
     pub image: Option<(u32, u32, Vec<u8>, [i32; 2])>,
     tex: Option<TextureId>,
+    /// Motif width over the character's `localcoord` width.
+    zoom: f32,
 }
 
 impl Portrait {
@@ -21,7 +23,13 @@ impl Portrait {
             name,
             image,
             tex: None,
+            zoom: 1.0,
         }
+    }
+
+    pub fn zoomed(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
     }
 }
 
@@ -93,7 +101,7 @@ impl VersusScreen {
                     [vs.face_offset[side][0] + ox, vs.face_offset[side][1]],
                     [axis[0] as f32, axis[1] as f32],
                 );
-                d.scale = vs.face_scale[side];
+                d.scale = vs.face_scale[side].map(|v| v * p.zoom);
                 d.hflip = vs.face_facing[side] < 0.0;
                 r.draw(d);
             }

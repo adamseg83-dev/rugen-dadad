@@ -479,6 +479,10 @@ pub struct Shell {
     background: bool,
     /// Android: a finger on a scrolling list that may be a swipe or a tap.
     swipe: Option<Swipe>,
+    /// Where the finger on a screenpack screen went down (id, window pixels).
+    menu_press: Option<(u64, (f32, f32))>,
+    /// Button presses gestures still owe the screen, one set a tick.
+    gesture_presses: std::collections::VecDeque<[Buttons; 2]>,
     /// Android: release the tap's button after the next tick has seen it.
     tap_release: bool,
     /// Startup failure shown on screen instead of closing the activity.
@@ -666,6 +670,8 @@ impl Shell {
             storage_ask: crate::android::needs_choice(),
             background: false,
             swipe: None,
+            menu_press: None,
+            gesture_presses: Default::default(),
             tap_release: false,
             fatal: None,
         }
@@ -740,6 +746,66 @@ impl Shell {
         }
     }
 
+    /// Screens a screenpack draws, which only listen to buttons.
+    fn button_screen(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Title(_)
+                | Screen::Select(_)
+                | Screen::Options(_)
+                | Screen::Versus(_)
+                | Screen::Story(..)
+        )
+    }
+
+    /// A finger (or the mouse button) went down or up on a button screen.
+    fn menu_pointer(&mut self, id: u64, down: bool, x: f32, y: f32) {
+        if down {
+            self.menu_press.get_or_insert((id, (x, y)));
+            return;
+        }
+        let Some((first, from)) = self.menu_press else {
+            return;
+        };
+        if first != id {
+            return;
+        }
+        self.menu_press = None;
+        let Some((w, h)) = self.gpu.as_ref().map(|g| g.renderer.size()) else {
+            return;
+        };
+        let (w, h) = (w as f32, h as f32);
+        let mut a = [Buttons::default(); 2];
+        a[0].a = true;
+        match crate::menutouch::gesture(from, (x, y), h) {
+            crate::menutouch::Gesture::Swipe(dir, n) => {
+                for _ in 0..n {
+                    self.gesture_presses.push_back([dir, Buttons::default()]);
+                }
+            }
+            crate::menutouch::Gesture::Tap(px, py) => {
+                let Some(sys) = self.system.as_ref() else {
+                    return;
+                };
+                let cam = crate::menutouch::menu_camera(sys.localcoord, w, h);
+                let (lx, ly) = crate::touch::window_to_logical(&cam, w, h, px, py);
+                match &mut self.screen {
+                    Screen::Title(t) => {
+                        if t.tap(sys, lx, ly) {
+                            self.gesture_presses.push_back(a);
+                        }
+                    }
+                    Screen::Select(s) => {
+                        if let Some(p) = s.tap(sys, lx, ly) {
+                            self.gesture_presses.push_back(p);
+                        }
+                    }
+                    _ => self.gesture_presses.push_back(a),
+                }
+            }
+        }
+    }
+
     fn mouse_button(&mut self, down: bool) {
         if self.touch_overlay() {
             let (x, y) = self.touch_at;
@@ -748,6 +814,11 @@ impl Shell {
         }
         if down {
             self.mouse_wake();
+        }
+        if self.button_screen() {
+            let (x, y) = self.touch_at;
+            self.menu_pointer(u64::MAX, down, x, y);
+            return;
         }
         self.mouse_to_screen(MouseEvent::Button(down));
     }
@@ -2770,6 +2841,11 @@ impl Shell {
             Buttons::from_bits(now[1].bits() & !self.prev[1].bits()),
         ];
         self.prev = now;
+        if let Some(tap) = self.gesture_presses.pop_front() {
+            for (p, t) in pressed.iter_mut().zip(tap) {
+                *p = Buttons::from_bits(p.bits() | t.bits());
+            }
+        }
         // a pad (or a mapped key) pressed: the mouse lets go of the focus
         if pressed.iter().any(|b| b.bits() != 0) || start_pressed.iter().any(|&p| p) {
             self.mouse_yields();
@@ -3841,6 +3917,15 @@ impl Shell {
         }
         if self.touch_overlay() {
             self.touch.set(t.id, x, y, down);
+            return;
+        }
+        if self.button_screen() {
+            match t.phase {
+                TouchPhase::Started => self.menu_pointer(t.id, true, x, y),
+                TouchPhase::Ended => self.menu_pointer(t.id, false, x, y),
+                TouchPhase::Cancelled => self.menu_press = None,
+                TouchPhase::Moved => {}
+            }
             return;
         }
         if cfg!(target_os = "android") && self.list_touch(t.id, t.phase, x, y) {

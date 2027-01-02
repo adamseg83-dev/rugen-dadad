@@ -87,6 +87,43 @@ impl TitleScreen {
         out
     }
 
+    /// A finger on the menu, at `x`,`y` in the screen's world space (the
+    /// middle of `localcoord` is x = 0). Moves the cursor to the row it hit
+    /// and returns true; the caller then presses a button on it.
+    pub fn tap(&mut self, sys: &SystemData, x: f32, y: f32) -> bool {
+        let n = Self::items(sys, self.netplay, self.lessons).len();
+        let t = &sys.title;
+        let visible = t.visible_items.max(1);
+        let half = sys.localcoord[0] / 2.0;
+        // the row's box: the screenpack's cursor box, or a guess around the text
+        let c = t.box_cursor.unwrap_or([
+            -half / 3.0,
+            -t.spacing[1] * 0.75,
+            half / 3.0,
+            t.spacing[1] * 0.25,
+        ]);
+        let from_centre = |i: usize| {
+            let row = (i - self.top) as f32;
+            let cx = t.menu_pos[0] + t.spacing[0] * row + (c[0] + c[2]) / 2.0 - half;
+            let cy = t.menu_pos[1] + t.spacing[1] * row + (c[1] + c[3]) / 2.0;
+            (x - cx, y - cy)
+        };
+        // fingers are fat: half the row spacing counts, and a wide band
+        let reach_x = ((c[2] - c[0]) / 2.0).abs().max(half / 4.0);
+        let reach_y = ((c[3] - c[1]) / 2.0).abs().max(t.spacing[1].abs() / 2.0);
+        let hit = (self.top..n.min(self.top + visible))
+            .map(|i| (i, from_centre(i)))
+            .filter(|(_, (dx, dy))| dx.abs() <= reach_x && dy.abs() <= reach_y)
+            .min_by(|(_, a), (_, b)| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
+        match hit {
+            Some((i, _)) => {
+                self.cursor = i;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// `pressed` = buttons that went down this tick, per player.
     pub fn tick(
         &mut self,
@@ -189,13 +226,6 @@ impl TitleScreen {
         if let Some(b) = self.bg.as_mut() {
             b.draw(r, 1, [0.0, 0.0], 1.0, sw, Default::default());
         }
-        (
-            Camera {
-                screen: [sw, lc[1]],
-                center: [0.0, lc[1] / 2.0],
-                zoom: (sw / lc[0]).min(1.0),
-            },
-            clear,
-        )
+        (crate::menutouch::menu_camera(lc, w as f32, h as f32), clear)
     }
 }

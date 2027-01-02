@@ -84,6 +84,7 @@ mod lifebar;
 mod link;
 mod machine;
 mod matchup;
+mod menutouch;
 mod mouse;
 mod official;
 mod online;
